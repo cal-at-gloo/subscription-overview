@@ -1,0 +1,2577 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Subscriptions Overview — Wireframes</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="stylesheet" href="design-system/colors_and_type.css" />
+<link rel="stylesheet" href="https://unpkg.com/@phosphor-icons/web@2.1.1/src/regular/style.css" />
+<link rel="stylesheet" href="https://unpkg.com/@phosphor-icons/web@2.1.1/src/bold/style.css" />
+<link rel="stylesheet" href="https://unpkg.com/@phosphor-icons/web@2.1.1/src/fill/style.css" />
+
+<style>
+  html, body { background: var(--sys-surface-sunken); }
+  body { margin: 0; }
+  /* Wireframe page chrome */
+  .wf-page {
+    background: var(--sys-surface);
+    padding: 32px 36px 40px;
+    width: 1280px;
+    box-sizing: border-box;
+  }
+</style>
+
+<script src="https://unpkg.com/react@18.3.1/umd/react.development.js" integrity="sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" integrity="sha384-m08KidiNqLdpJqLq95G/LEi8Qvjl/xUYll3QILypMoQ65QorJ9Lvtp2RXYGBFj1y" crossorigin="anonymous"></script>
+</head>
+<body>
+
+<div id="root"></div>
+
+<script type="text/babel">
+
+// DesignCanvas.jsx — Figma-ish design canvas wrapper
+// Warm gray grid bg + Sections + Artboards + PostIt notes.
+// Artboards are reorderable (grip-drag), labels/titles are inline-editable,
+// and any artboard can be opened in a fullscreen focus overlay (←/→/Esc).
+// State persists to a .design-canvas.state.json sidecar via the host
+// bridge. No assets, no deps.
+//
+// Usage:
+//   <DesignCanvas>
+//     <DCSection id="onboarding" title="Onboarding" subtitle="First-run variants">
+//       <DCArtboard id="a" label="A · Dusk" width={260} height={480}>…</DCArtboard>
+//       <DCArtboard id="b" label="B · Minimal" width={260} height={480}>…</DCArtboard>
+//     </DCSection>
+//   </DesignCanvas>
+
+const DC = {
+  bg: '#f0eee9',
+  grid: 'rgba(0,0,0,0.06)',
+  label: 'rgba(60,50,40,0.7)',
+  title: 'rgba(40,30,20,0.85)',
+  subtitle: 'rgba(60,50,40,0.6)',
+  postitBg: '#fef4a8',
+  postitText: '#5a4a2a',
+  font: '-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif',
+};
+
+// One-time CSS injection (classes are dc-prefixed so they don't collide with
+// the hosted design's own styles).
+if (typeof document !== 'undefined' && !document.getElementById('dc-styles')) {
+  const s = document.createElement('style');
+  s.id = 'dc-styles';
+  s.textContent = [
+    '.dc-editable{cursor:text;outline:none;white-space:nowrap;border-radius:3px;padding:0 2px;margin:0 -2px}',
+    '.dc-editable:focus{background:#fff;box-shadow:0 0 0 1.5px #c96442}',
+    '[data-dc-slot]{transition:transform .18s cubic-bezier(.2,.7,.3,1)}',
+    '[data-dc-slot].dc-dragging{transition:none;z-index:10;pointer-events:none}',
+    '[data-dc-slot].dc-dragging .dc-card{box-shadow:0 12px 40px rgba(0,0,0,.25),0 0 0 2px #c96442;transform:scale(1.02)}',
+    '.dc-card{transition:box-shadow .15s,transform .15s}',
+    '.dc-card *{scrollbar-width:none}',
+    '.dc-card *::-webkit-scrollbar{display:none}',
+    '.dc-labelrow{display:flex;align-items:center;gap:4px;height:24px}',
+    '.dc-grip{cursor:grab;display:flex;align-items:center;padding:5px 4px;border-radius:4px;transition:background .12s}',
+    '.dc-grip:hover{background:rgba(0,0,0,.08)}',
+    '.dc-grip:active{cursor:grabbing}',
+    '.dc-labeltext{cursor:pointer;border-radius:4px;padding:3px 6px;display:flex;align-items:center;transition:background .12s}',
+    '.dc-labeltext:hover{background:rgba(0,0,0,.05)}',
+    '.dc-expand{position:absolute;bottom:100%;right:0;margin-bottom:5px;z-index:2;opacity:0;transition:opacity .12s,background .12s;',
+    '  width:22px;height:22px;border-radius:5px;border:none;cursor:pointer;padding:0;',
+    '  background:transparent;color:rgba(60,50,40,.7);display:flex;align-items:center;justify-content:center}',
+    '.dc-expand:hover{background:rgba(0,0,0,.06);color:#2a251f}',
+    '[data-dc-slot]:hover .dc-expand{opacity:1}',
+  ].join('\n');
+  document.head.appendChild(s);
+}
+
+const DCCtx = React.createContext(null);
+
+// ─────────────────────────────────────────────────────────────
+// DesignCanvas — stateful wrapper around the pan/zoom viewport.
+// Owns runtime state (per-section order, renamed titles/labels, focused
+// artboard). Order/titles/labels persist to a .design-canvas.state.json
+// sidecar next to the HTML. Reads go via plain fetch() so the saved
+// arrangement is visible anywhere the HTML + sidecar are served together
+// (omelette preview, direct link, downloaded zip). Writes go through the
+// host's window.omelette bridge — editing requires the omelette runtime.
+// Focus is ephemeral.
+// ─────────────────────────────────────────────────────────────
+const DC_STATE_FILE = '.design-canvas.state.json';
+
+function DesignCanvas({ children, minScale, maxScale, style }) {
+  const [state, setState] = React.useState({ sections: {}, focus: null });
+  // Hold rendering until the sidecar read settles so the saved order/titles
+  // appear on first paint (no source-order flash). didRead gates writes until
+  // the read settles so the empty initial state can't clobber a slow read;
+  // skipNextWrite suppresses the one echo-write that would otherwise follow
+  // hydration.
+  const [ready, setReady] = React.useState(false);
+  const didRead = React.useRef(false);
+  const skipNextWrite = React.useRef(false);
+
+  React.useEffect(() => {
+    let off = false;
+    fetch('./' + DC_STATE_FILE)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((saved) => {
+        if (off || !saved || !saved.sections) return;
+        skipNextWrite.current = true;
+        setState((s) => ({ ...s, sections: saved.sections }));
+      })
+      .catch(() => {})
+      .finally(() => { didRead.current = true; if (!off) setReady(true); });
+    const t = setTimeout(() => { if (!off) setReady(true); }, 150);
+    return () => { off = true; clearTimeout(t); };
+  }, []);
+
+  React.useEffect(() => {
+    if (!didRead.current) return;
+    if (skipNextWrite.current) { skipNextWrite.current = false; return; }
+    const t = setTimeout(() => {
+      window.omelette?.writeFile(DC_STATE_FILE, JSON.stringify({ sections: state.sections })).catch(() => {});
+    }, 250);
+    return () => clearTimeout(t);
+  }, [state.sections]);
+
+  // Build registries synchronously from children so FocusOverlay can read
+  // them in the same render. Only direct DCSection > DCArtboard children are
+  // walked — wrapping them in other elements opts out of focus/reorder.
+  const registry = {};     // slotId -> { sectionId, artboard }
+  const sectionMeta = {};  // sectionId -> { title, subtitle, slotIds[] }
+  const sectionOrder = [];
+  React.Children.forEach(children, (sec) => {
+    if (!sec || sec.type !== DCSection) return;
+    const sid = sec.props.id ?? sec.props.title;
+    if (!sid) return;
+    sectionOrder.push(sid);
+    const persisted = state.sections[sid] || {};
+    const srcIds = [];
+    React.Children.forEach(sec.props.children, (ab) => {
+      if (!ab || ab.type !== DCArtboard) return;
+      const aid = ab.props.id ?? ab.props.label;
+      if (!aid) return;
+      registry[`${sid}/${aid}`] = { sectionId: sid, artboard: ab };
+      srcIds.push(aid);
+    });
+    const kept = (persisted.order || []).filter((k) => srcIds.includes(k));
+    sectionMeta[sid] = {
+      title: persisted.title ?? sec.props.title,
+      subtitle: sec.props.subtitle,
+      slotIds: [...kept, ...srcIds.filter((k) => !kept.includes(k))],
+    };
+  });
+
+  const api = React.useMemo(() => ({
+    state,
+    section: (id) => state.sections[id] || {},
+    patchSection: (id, p) => setState((s) => ({
+      ...s,
+      sections: { ...s.sections, [id]: { ...s.sections[id], ...(typeof p === 'function' ? p(s.sections[id] || {}) : p) } },
+    })),
+    setFocus: (slotId) => setState((s) => ({ ...s, focus: slotId })),
+  }), [state]);
+
+  // Esc exits focus; any outside pointerdown commits an in-progress rename.
+  React.useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') api.setFocus(null); };
+    const onPd = (e) => {
+      const ae = document.activeElement;
+      if (ae && ae.isContentEditable && !ae.contains(e.target)) ae.blur();
+    };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('pointerdown', onPd, true);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('pointerdown', onPd, true);
+    };
+  }, [api]);
+
+  return (
+    <DCCtx.Provider value={api}>
+      <DCViewport minScale={minScale} maxScale={maxScale} style={style}>{ready && children}</DCViewport>
+      {state.focus && registry[state.focus] && (
+        <DCFocusOverlay entry={registry[state.focus]} sectionMeta={sectionMeta} sectionOrder={sectionOrder} />
+      )}
+    </DCCtx.Provider>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────
+// DCViewport — transform-based pan/zoom (internal)
+//
+// Input mapping (Figma-style):
+//   • trackpad pinch  → zoom   (ctrlKey wheel; Safari gesture* events)
+//   • trackpad scroll → pan    (two-finger)
+//   • mouse wheel     → zoom   (notched; distinguished from trackpad scroll)
+//   • middle-drag / primary-drag-on-bg → pan
+//
+// Transform state lives in a ref and is written straight to the DOM
+// (translate3d + will-change) so wheel ticks don't go through React —
+// keeps pans at 60fps on dense canvases.
+// ─────────────────────────────────────────────────────────────
+function DCViewport({ children, minScale = 0.1, maxScale = 8, style = {} }) {
+  const vpRef = React.useRef(null);
+  const worldRef = React.useRef(null);
+  const tf = React.useRef({ x: 0, y: 0, scale: 1 });
+
+  const apply = React.useCallback(() => {
+    const { x, y, scale } = tf.current;
+    const el = worldRef.current;
+    if (el) el.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${scale})`;
+  }, []);
+
+  React.useEffect(() => {
+    const vp = vpRef.current;
+    if (!vp) return;
+
+    const zoomAt = (cx, cy, factor) => {
+      const r = vp.getBoundingClientRect();
+      const px = cx - r.left, py = cy - r.top;
+      const t = tf.current;
+      const next = Math.min(maxScale, Math.max(minScale, t.scale * factor));
+      const k = next / t.scale;
+      // keep the world point under the cursor fixed
+      t.x = px - (px - t.x) * k;
+      t.y = py - (py - t.y) * k;
+      t.scale = next;
+      apply();
+    };
+
+    // Mouse-wheel vs trackpad-scroll heuristic. A physical wheel sends
+    // line-mode deltas (Firefox) or large integer pixel deltas with no X
+    // component (Chrome/Safari, typically multiples of 100/120). Trackpad
+    // two-finger scroll sends small/fractional pixel deltas, often with
+    // non-zero deltaX. ctrlKey is set by the browser for trackpad pinch.
+    const isMouseWheel = (e) =>
+      e.deltaMode !== 0 ||
+      (e.deltaX === 0 && Number.isInteger(e.deltaY) && Math.abs(e.deltaY) >= 40);
+
+    const onWheel = (e) => {
+      e.preventDefault();
+      if (isGesturing) return; // Safari: gesture* owns the pinch — discard concurrent wheels
+      if (e.ctrlKey) {
+        // trackpad pinch (or explicit ctrl+wheel)
+        zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.01));
+      } else if (isMouseWheel(e)) {
+        // notched mouse wheel — fixed-ratio step per click
+        zoomAt(e.clientX, e.clientY, Math.exp(-Math.sign(e.deltaY) * 0.18));
+      } else {
+        // trackpad two-finger scroll — pan
+        tf.current.x -= e.deltaX;
+        tf.current.y -= e.deltaY;
+        apply();
+      }
+    };
+
+    // Safari sends native gesture* events for trackpad pinch with a smooth
+    // e.scale; preferring these over the ctrl+wheel fallback gives a much
+    // better feel there. No-ops on other browsers. Safari also fires
+    // ctrlKey wheel events during the same pinch — isGesturing makes
+    // onWheel drop those entirely so they neither zoom nor pan.
+    let gsBase = 1;
+    let isGesturing = false;
+    const onGestureStart = (e) => { e.preventDefault(); isGesturing = true; gsBase = tf.current.scale; };
+    const onGestureChange = (e) => {
+      e.preventDefault();
+      zoomAt(e.clientX, e.clientY, (gsBase * e.scale) / tf.current.scale);
+    };
+    const onGestureEnd = (e) => { e.preventDefault(); isGesturing = false; };
+
+    // Drag-pan: middle button anywhere, or primary button on canvas
+    // background (anything that isn't an artboard or an inline editor).
+    let drag = null;
+    const onPointerDown = (e) => {
+      const onBg = !e.target.closest('[data-dc-slot], .dc-editable');
+      if (!(e.button === 1 || (e.button === 0 && onBg))) return;
+      e.preventDefault();
+      vp.setPointerCapture(e.pointerId);
+      drag = { id: e.pointerId, lx: e.clientX, ly: e.clientY };
+      vp.style.cursor = 'grabbing';
+    };
+    const onPointerMove = (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      tf.current.x += e.clientX - drag.lx;
+      tf.current.y += e.clientY - drag.ly;
+      drag.lx = e.clientX; drag.ly = e.clientY;
+      apply();
+    };
+    const onPointerUp = (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      vp.releasePointerCapture(e.pointerId);
+      drag = null;
+      vp.style.cursor = '';
+    };
+
+    vp.addEventListener('wheel', onWheel, { passive: false });
+    vp.addEventListener('gesturestart', onGestureStart, { passive: false });
+    vp.addEventListener('gesturechange', onGestureChange, { passive: false });
+    vp.addEventListener('gestureend', onGestureEnd, { passive: false });
+    vp.addEventListener('pointerdown', onPointerDown);
+    vp.addEventListener('pointermove', onPointerMove);
+    vp.addEventListener('pointerup', onPointerUp);
+    vp.addEventListener('pointercancel', onPointerUp);
+    return () => {
+      vp.removeEventListener('wheel', onWheel);
+      vp.removeEventListener('gesturestart', onGestureStart);
+      vp.removeEventListener('gesturechange', onGestureChange);
+      vp.removeEventListener('gestureend', onGestureEnd);
+      vp.removeEventListener('pointerdown', onPointerDown);
+      vp.removeEventListener('pointermove', onPointerMove);
+      vp.removeEventListener('pointerup', onPointerUp);
+      vp.removeEventListener('pointercancel', onPointerUp);
+    };
+  }, [apply, minScale, maxScale]);
+
+  const gridSvg = `url("data:image/svg+xml,%3Csvg width='120' height='120' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M120 0H0v120' fill='none' stroke='${encodeURIComponent(DC.grid)}' stroke-width='1'/%3E%3C/svg%3E")`;
+  return (
+    <div
+      ref={vpRef}
+      className="design-canvas"
+      style={{
+        height: '100vh', width: '100vw',
+        background: DC.bg,
+        overflow: 'hidden',
+        overscrollBehavior: 'none',
+        touchAction: 'none',
+        position: 'relative',
+        fontFamily: DC.font,
+        boxSizing: 'border-box',
+        ...style,
+      }}
+    >
+      <div
+        ref={worldRef}
+        style={{
+          position: 'absolute', top: 0, left: 0,
+          transformOrigin: '0 0',
+          willChange: 'transform',
+          width: 'max-content', minWidth: '100%',
+          minHeight: '100%',
+          padding: '60px 0 80px',
+        }}
+      >
+        <div style={{ position: 'absolute', inset: -6000, backgroundImage: gridSvg, backgroundSize: '120px 120px', pointerEvents: 'none', zIndex: -1 }} />
+        {children}
+      </div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────
+// DCSection — editable title + h-row of artboards in persisted order
+// ─────────────────────────────────────────────────────────────
+function DCSection({ id, title, subtitle, children, gap = 48 }) {
+  const ctx = React.useContext(DCCtx);
+  const sid = id ?? title;
+  const all = React.Children.toArray(children);
+  const artboards = all.filter((c) => c && c.type === DCArtboard);
+  const rest = all.filter((c) => !(c && c.type === DCArtboard));
+  const srcOrder = artboards.map((a) => a.props.id ?? a.props.label);
+  const sec = (ctx && sid && ctx.section(sid)) || {};
+
+  const order = React.useMemo(() => {
+    const kept = (sec.order || []).filter((k) => srcOrder.includes(k));
+    return [...kept, ...srcOrder.filter((k) => !kept.includes(k))];
+  }, [sec.order, srcOrder.join('|')]);
+
+  const byId = Object.fromEntries(artboards.map((a) => [a.props.id ?? a.props.label, a]));
+
+  return (
+    <div data-dc-section={sid} style={{ marginBottom: 80, position: 'relative' }}>
+      <div style={{ padding: '0 60px 56px' }}>
+        <DCEditable tag="div" value={sec.title ?? title}
+          onChange={(v) => ctx && sid && ctx.patchSection(sid, { title: v })}
+          style={{ fontSize: 28, fontWeight: 600, color: DC.title, letterSpacing: -0.4, marginBottom: 6, display: 'inline-block' }} />
+        {subtitle && <div style={{ fontSize: 16, color: DC.subtitle }}>{subtitle}</div>}
+      </div>
+      <div style={{ display: 'flex', gap, padding: '0 60px', alignItems: 'flex-start', width: 'max-content' }}>
+        {order.map((k) => (
+          <DCArtboardFrame key={k} sectionId={sid} artboard={byId[k]} order={order}
+            label={(sec.labels || {})[k] ?? byId[k].props.label}
+            onRename={(v) => ctx && ctx.patchSection(sid, (x) => ({ labels: { ...x.labels, [k]: v } }))}
+            onReorder={(next) => ctx && ctx.patchSection(sid, { order: next })}
+            onFocus={() => ctx && ctx.setFocus(`${sid}/${k}`)} />
+        ))}
+      </div>
+      {rest}
+    </div>
+  );
+}
+
+// DCArtboard — marker; rendered by DCArtboardFrame via DCSection.
+function DCArtboard() { return null; }
+
+function DCArtboardFrame({ sectionId, artboard, label, order, onRename, onReorder, onFocus }) {
+  const { id: rawId, label: rawLabel, width = 260, height = 480, children, style = {} } = artboard.props;
+  const id = rawId ?? rawLabel;
+  const ref = React.useRef(null);
+
+  // Live drag-reorder: dragged card sticks to cursor; siblings slide into
+  // their would-be slots in real time via transforms. DOM order only
+  // changes on drop.
+  const onGripDown = (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const me = ref.current;
+    // translateX is applied in local (pre-scale) space but pointer deltas and
+    // getBoundingClientRect().left are screen-space — divide by the viewport's
+    // current scale so the dragged card tracks the cursor at any zoom level.
+    const scale = me.getBoundingClientRect().width / me.offsetWidth || 1;
+    const peers = Array.from(document.querySelectorAll(`[data-dc-section="${sectionId}"] [data-dc-slot]`));
+    const homes = peers.map((el) => ({ el, id: el.dataset.dcSlot, x: el.getBoundingClientRect().left }));
+    const slotXs = homes.map((h) => h.x);
+    const startIdx = order.indexOf(id);
+    const startX = e.clientX;
+    let liveOrder = order.slice();
+    me.classList.add('dc-dragging');
+
+    const layout = () => {
+      for (const h of homes) {
+        if (h.id === id) continue;
+        const slot = liveOrder.indexOf(h.id);
+        h.el.style.transform = `translateX(${(slotXs[slot] - h.x) / scale}px)`;
+      }
+    };
+
+    const move = (ev) => {
+      const dx = ev.clientX - startX;
+      me.style.transform = `translateX(${dx / scale}px)`;
+      const cur = homes[startIdx].x + dx;
+      let nearest = 0, best = Infinity;
+      for (let i = 0; i < slotXs.length; i++) {
+        const d = Math.abs(slotXs[i] - cur);
+        if (d < best) { best = d; nearest = i; }
+      }
+      if (liveOrder.indexOf(id) !== nearest) {
+        liveOrder = order.filter((k) => k !== id);
+        liveOrder.splice(nearest, 0, id);
+        layout();
+      }
+    };
+
+    const up = () => {
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+      const finalSlot = liveOrder.indexOf(id);
+      me.classList.remove('dc-dragging');
+      me.style.transform = `translateX(${(slotXs[finalSlot] - homes[startIdx].x) / scale}px)`;
+      // After the settle transition, kill transitions + clear transforms +
+      // commit the reorder in the same frame so there's no visual snap-back.
+      setTimeout(() => {
+        for (const h of homes) { h.el.style.transition = 'none'; h.el.style.transform = ''; }
+        if (liveOrder.join('|') !== order.join('|')) onReorder(liveOrder);
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          for (const h of homes) h.el.style.transition = '';
+        }));
+      }, 180);
+    };
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up);
+  };
+
+  return (
+    <div ref={ref} data-dc-slot={id} style={{ position: 'relative', flexShrink: 0 }}>
+      <div className="dc-labelrow" style={{ position: 'absolute', bottom: '100%', left: -4, marginBottom: 4, color: DC.label }}>
+        <div className="dc-grip" onPointerDown={onGripDown} title="Drag to reorder">
+          <svg width="9" height="13" viewBox="0 0 9 13" fill="currentColor"><circle cx="2" cy="2" r="1.1"/><circle cx="7" cy="2" r="1.1"/><circle cx="2" cy="6.5" r="1.1"/><circle cx="7" cy="6.5" r="1.1"/><circle cx="2" cy="11" r="1.1"/><circle cx="7" cy="11" r="1.1"/></svg>
+        </div>
+        <div className="dc-labeltext" onClick={onFocus} title="Click to focus">
+          <DCEditable value={label} onChange={onRename} onClick={(e) => e.stopPropagation()}
+            style={{ fontSize: 15, fontWeight: 500, color: DC.label, lineHeight: 1 }} />
+        </div>
+      </div>
+      <button className="dc-expand" onClick={onFocus} onPointerDown={(e) => e.stopPropagation()} title="Focus">
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><path d="M7 1h4v4M5 11H1V7M11 1L7.5 4.5M1 11l3.5-3.5"/></svg>
+      </button>
+      <div className="dc-card"
+        style={{ borderRadius: 2, boxShadow: '0 1px 3px rgba(0,0,0,.08),0 4px 16px rgba(0,0,0,.06)', overflow: 'hidden', width, height, background: '#fff', ...style }}>
+        {children || <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#bbb', fontSize: 13, fontFamily: DC.font }}>{id}</div>}
+      </div>
+    </div>
+  );
+}
+
+// Inline rename — commits on blur or Enter.
+function DCEditable({ value, onChange, style, tag = 'span', onClick }) {
+  const T = tag;
+  return (
+    <T className="dc-editable" contentEditable suppressContentEditableWarning
+      onClick={onClick}
+      onPointerDown={(e) => e.stopPropagation()}
+      onBlur={(e) => onChange && onChange(e.currentTarget.textContent)}
+      onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); } }}
+      style={style}>{value}</T>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────
+// Focus mode — overlay one artboard; ←/→ within section, ↑/↓ across
+// sections, Esc or backdrop click to exit.
+// ─────────────────────────────────────────────────────────────
+function DCFocusOverlay({ entry, sectionMeta, sectionOrder }) {
+  const ctx = React.useContext(DCCtx);
+  const { sectionId, artboard } = entry;
+  const sec = ctx.section(sectionId);
+  const meta = sectionMeta[sectionId];
+  const peers = meta.slotIds;
+  const aid = artboard.props.id ?? artboard.props.label;
+  const idx = peers.indexOf(aid);
+  const secIdx = sectionOrder.indexOf(sectionId);
+
+  const go = (d) => { const n = peers[(idx + d + peers.length) % peers.length]; if (n) ctx.setFocus(`${sectionId}/${n}`); };
+  const goSection = (d) => {
+    const ns = sectionOrder[(secIdx + d + sectionOrder.length) % sectionOrder.length];
+    const first = sectionMeta[ns] && sectionMeta[ns].slotIds[0];
+    if (first) ctx.setFocus(`${ns}/${first}`);
+  };
+
+  React.useEffect(() => {
+    const k = (e) => {
+      if (e.key === 'ArrowLeft') { e.preventDefault(); go(-1); }
+      if (e.key === 'ArrowRight') { e.preventDefault(); go(1); }
+      if (e.key === 'ArrowUp') { e.preventDefault(); goSection(-1); }
+      if (e.key === 'ArrowDown') { e.preventDefault(); goSection(1); }
+    };
+    document.addEventListener('keydown', k);
+    return () => document.removeEventListener('keydown', k);
+  });
+
+  const { width = 260, height = 480, children } = artboard.props;
+  const [vp, setVp] = React.useState({ w: window.innerWidth, h: window.innerHeight });
+  React.useEffect(() => { const r = () => setVp({ w: window.innerWidth, h: window.innerHeight }); window.addEventListener('resize', r); return () => window.removeEventListener('resize', r); }, []);
+  const scale = Math.max(0.1, Math.min((vp.w - 200) / width, (vp.h - 260) / height, 2));
+
+  const [ddOpen, setDd] = React.useState(false);
+  const Arrow = ({ dir, onClick }) => (
+    <button onClick={(e) => { e.stopPropagation(); onClick(); }}
+      style={{ position: 'absolute', top: '50%', [dir]: 28, transform: 'translateY(-50%)',
+        border: 'none', background: 'rgba(255,255,255,.08)', color: 'rgba(255,255,255,.9)',
+        width: 44, height: 44, borderRadius: 22, fontSize: 18, cursor: 'pointer',
+        display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'background .15s' }}
+      onMouseEnter={(e) => (e.currentTarget.style.background = 'rgba(255,255,255,.18)')}
+      onMouseLeave={(e) => (e.currentTarget.style.background = 'rgba(255,255,255,.08)')}>
+      <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+        <path d={dir === 'left' ? 'M11 3L5 9l6 6' : 'M7 3l6 6-6 6'} /></svg>
+    </button>
+  );
+
+  // Portal to body so position:fixed is the real viewport regardless of any
+  // transform on DesignCanvas's ancestors (including the canvas zoom itself).
+  return ReactDOM.createPortal(
+    <div onClick={() => ctx.setFocus(null)}
+      onWheel={(e) => e.preventDefault()}
+      style={{ position: 'fixed', inset: 0, zIndex: 100, background: 'rgba(24,20,16,.6)', backdropFilter: 'blur(14px)',
+        fontFamily: DC.font, color: '#fff' }}>
+
+      {/* top bar: section dropdown (left) · close (right) */}
+      <div onClick={(e) => e.stopPropagation()}
+        style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 72, display: 'flex', alignItems: 'flex-start', padding: '16px 20px 0', gap: 16 }}>
+        <div style={{ position: 'relative' }}>
+          <button onClick={() => setDd((o) => !o)}
+            style={{ border: 'none', background: 'transparent', color: '#fff', cursor: 'pointer', padding: '6px 8px',
+              borderRadius: 6, textAlign: 'left', fontFamily: 'inherit' }}>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ fontSize: 18, fontWeight: 600, letterSpacing: -0.3 }}>{meta.title}</span>
+              <svg width="11" height="11" viewBox="0 0 11 11" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" style={{ opacity: .7 }}><path d="M2 4l3.5 3.5L9 4"/></svg>
+            </span>
+            {meta.subtitle && <span style={{ display: 'block', fontSize: 13, opacity: .6, fontWeight: 400, marginTop: 2 }}>{meta.subtitle}</span>}
+          </button>
+          {ddOpen && (
+            <div style={{ position: 'absolute', top: '100%', left: 0, marginTop: 4, background: '#2a251f', borderRadius: 8,
+              boxShadow: '0 8px 32px rgba(0,0,0,.4)', padding: 4, minWidth: 200, zIndex: 10 }}>
+              {sectionOrder.map((sid) => (
+                <button key={sid} onClick={() => { setDd(false); const f = sectionMeta[sid].slotIds[0]; if (f) ctx.setFocus(`${sid}/${f}`); }}
+                  style={{ display: 'block', width: '100%', textAlign: 'left', border: 'none', cursor: 'pointer',
+                    background: sid === sectionId ? 'rgba(255,255,255,.1)' : 'transparent', color: '#fff',
+                    padding: '8px 12px', borderRadius: 5, fontSize: 14, fontWeight: sid === sectionId ? 600 : 400, fontFamily: 'inherit' }}>
+                  {sectionMeta[sid].title}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        <div style={{ flex: 1 }} />
+        <button onClick={() => ctx.setFocus(null)}
+          onMouseEnter={(e) => (e.currentTarget.style.background = 'rgba(255,255,255,.12)')}
+          onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+          style={{ border: 'none', background: 'transparent', color: 'rgba(255,255,255,.7)', width: 32, height: 32,
+            borderRadius: 16, fontSize: 20, cursor: 'pointer', lineHeight: 1, transition: 'background .12s' }}>×</button>
+      </div>
+
+      {/* card centered, label + index below — only the card itself stops
+          propagation so any backdrop click (including the margins around
+          the card) exits focus */}
+      <div
+        style={{ position: 'absolute', top: 64, bottom: 56, left: 100, right: 100, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 16 }}>
+        <div onClick={(e) => e.stopPropagation()} style={{ width: width * scale, height: height * scale, position: 'relative' }}>
+          <div style={{ width, height, transform: `scale(${scale})`, transformOrigin: 'top left', background: '#fff', borderRadius: 2, overflow: 'hidden',
+            boxShadow: '0 20px 80px rgba(0,0,0,.4)' }}>
+            {children || <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#bbb' }}>{aid}</div>}
+          </div>
+        </div>
+        <div onClick={(e) => e.stopPropagation()} style={{ fontSize: 14, fontWeight: 500, opacity: .85, textAlign: 'center' }}>
+          {(sec.labels || {})[aid] ?? artboard.props.label}
+          <span style={{ opacity: .5, marginLeft: 10, fontVariantNumeric: 'tabular-nums' }}>{idx + 1} / {peers.length}</span>
+        </div>
+      </div>
+
+      <Arrow dir="left" onClick={() => go(-1)} />
+      <Arrow dir="right" onClick={() => go(1)} />
+
+      {/* dots */}
+      <div onClick={(e) => e.stopPropagation()}
+        style={{ position: 'absolute', bottom: 20, left: '50%', transform: 'translateX(-50%)', display: 'flex', gap: 8 }}>
+        {peers.map((p, i) => (
+          <button key={p} onClick={() => ctx.setFocus(`${sectionId}/${p}`)}
+            style={{ border: 'none', padding: 0, cursor: 'pointer', width: 6, height: 6, borderRadius: 3,
+              background: i === idx ? '#fff' : 'rgba(255,255,255,.3)' }} />
+        ))}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+// ─────────────────────────────────────────────────────────────
+// Post-it — absolute-positioned sticky note
+// ─────────────────────────────────────────────────────────────
+function DCPostIt({ children, top, left, right, bottom, rotate = -2, width = 180 }) {
+  return (
+    <div style={{
+      position: 'absolute', top, left, right, bottom, width,
+      background: DC.postitBg, padding: '14px 16px',
+      fontFamily: '"Comic Sans MS", "Marker Felt", "Segoe Print", cursive',
+      fontSize: 14, lineHeight: 1.4, color: DC.postitText,
+      boxShadow: '0 2px 8px rgba(0,0,0,0.12), 0 1px 2px rgba(0,0,0,0.08)',
+      transform: `rotate(${rotate}deg)`,
+      zIndex: 5,
+    }}>{children}</div>
+  );
+}
+
+Object.assign(window, { DesignCanvas, DCSection, DCArtboard, DCPostIt });
+
+
+</script>
+<script type="text/babel">
+
+// tweaks-panel.jsx
+// Reusable Tweaks shell + form-control helpers.
+//
+// Owns the host protocol (listens for __activate_edit_mode / __deactivate_edit_mode,
+// posts __edit_mode_available / __edit_mode_set_keys / __edit_mode_dismissed) so
+// individual prototypes don't re-roll it. Ships a consistent set of controls so you
+// don't hand-draw <input type="range">, segmented radios, steppers, etc.
+//
+// Usage (in an HTML file that loads React + Babel):
+//
+//   const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
+//     "primaryColor": "#D97757",
+//     "fontSize": 16,
+//     "density": "regular",
+//     "dark": false
+//   }/*EDITMODE-END*/;
+//
+//   function App() {
+//     const [t, setTweak] = useTweaks(TWEAK_DEFAULTS);
+//     return (
+//       <div style={{ fontSize: t.fontSize, color: t.primaryColor }}>
+//         Hello
+//         <TweaksPanel>
+//           <TweakSection label="Typography" />
+//           <TweakSlider label="Font size" value={t.fontSize} min={10} max={32} unit="px"
+//                        onChange={(v) => setTweak('fontSize', v)} />
+//           <TweakRadio  label="Density" value={t.density}
+//                        options={['compact', 'regular', 'comfy']}
+//                        onChange={(v) => setTweak('density', v)} />
+//           <TweakSection label="Theme" />
+//           <TweakColor  label="Primary" value={t.primaryColor}
+//                        onChange={(v) => setTweak('primaryColor', v)} />
+//           <TweakToggle label="Dark mode" value={t.dark}
+//                        onChange={(v) => setTweak('dark', v)} />
+//         </TweaksPanel>
+//       </div>
+//     );
+//   }
+//
+// ─────────────────────────────────────────────────────────────────────────────
+
+const __TWEAKS_STYLE = `
+  .twk-panel{position:fixed;right:16px;bottom:16px;z-index:2147483646;width:280px;
+    max-height:calc(100vh - 32px);display:flex;flex-direction:column;
+    background:rgba(250,249,247,.78);color:#29261b;
+    -webkit-backdrop-filter:blur(24px) saturate(160%);backdrop-filter:blur(24px) saturate(160%);
+    border:.5px solid rgba(255,255,255,.6);border-radius:14px;
+    box-shadow:0 1px 0 rgba(255,255,255,.5) inset,0 12px 40px rgba(0,0,0,.18);
+    font:11.5px/1.4 ui-sans-serif,system-ui,-apple-system,sans-serif;overflow:hidden}
+  .twk-hd{display:flex;align-items:center;justify-content:space-between;
+    padding:10px 8px 10px 14px;cursor:move;user-select:none}
+  .twk-hd b{font-size:12px;font-weight:600;letter-spacing:.01em}
+  .twk-x{appearance:none;border:0;background:transparent;color:rgba(41,38,27,.55);
+    width:22px;height:22px;border-radius:6px;cursor:default;font-size:13px;line-height:1}
+  .twk-x:hover{background:rgba(0,0,0,.06);color:#29261b}
+  .twk-body{padding:2px 14px 14px;display:flex;flex-direction:column;gap:10px;
+    overflow-y:auto;overflow-x:hidden;min-height:0;
+    scrollbar-width:thin;scrollbar-color:rgba(0,0,0,.15) transparent}
+  .twk-body::-webkit-scrollbar{width:8px}
+  .twk-body::-webkit-scrollbar-track{background:transparent;margin:2px}
+  .twk-body::-webkit-scrollbar-thumb{background:rgba(0,0,0,.15);border-radius:4px;
+    border:2px solid transparent;background-clip:content-box}
+  .twk-body::-webkit-scrollbar-thumb:hover{background:rgba(0,0,0,.25);
+    border:2px solid transparent;background-clip:content-box}
+  .twk-row{display:flex;flex-direction:column;gap:5px}
+  .twk-row-h{flex-direction:row;align-items:center;justify-content:space-between;gap:10px}
+  .twk-lbl{display:flex;justify-content:space-between;align-items:baseline;
+    color:rgba(41,38,27,.72)}
+  .twk-lbl>span:first-child{font-weight:500}
+  .twk-val{color:rgba(41,38,27,.5);font-variant-numeric:tabular-nums}
+
+  .twk-sect{font-size:10px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;
+    color:rgba(41,38,27,.45);padding:10px 0 0}
+  .twk-sect:first-child{padding-top:0}
+
+  .twk-field{appearance:none;width:100%;height:26px;padding:0 8px;
+    border:.5px solid rgba(0,0,0,.1);border-radius:7px;
+    background:rgba(255,255,255,.6);color:inherit;font:inherit;outline:none}
+  .twk-field:focus{border-color:rgba(0,0,0,.25);background:rgba(255,255,255,.85)}
+  select.twk-field{padding-right:22px;
+    background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'><path fill='rgba(0,0,0,.5)' d='M0 0h10L5 6z'/></svg>");
+    background-repeat:no-repeat;background-position:right 8px center}
+
+  .twk-slider{appearance:none;-webkit-appearance:none;width:100%;height:4px;margin:6px 0;
+    border-radius:999px;background:rgba(0,0,0,.12);outline:none}
+  .twk-slider::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;
+    width:14px;height:14px;border-radius:50%;background:#fff;
+    border:.5px solid rgba(0,0,0,.12);box-shadow:0 1px 3px rgba(0,0,0,.2);cursor:default}
+  .twk-slider::-moz-range-thumb{width:14px;height:14px;border-radius:50%;
+    background:#fff;border:.5px solid rgba(0,0,0,.12);box-shadow:0 1px 3px rgba(0,0,0,.2);cursor:default}
+
+  .twk-seg{position:relative;display:flex;padding:2px;border-radius:8px;
+    background:rgba(0,0,0,.06);user-select:none}
+  .twk-seg-thumb{position:absolute;top:2px;bottom:2px;border-radius:6px;
+    background:rgba(255,255,255,.9);box-shadow:0 1px 2px rgba(0,0,0,.12);
+    transition:left .15s cubic-bezier(.3,.7,.4,1),width .15s}
+  .twk-seg.dragging .twk-seg-thumb{transition:none}
+  .twk-seg button{appearance:none;position:relative;z-index:1;flex:1;border:0;
+    background:transparent;color:inherit;font:inherit;font-weight:500;min-height:22px;
+    border-radius:6px;cursor:default;padding:4px 6px;line-height:1.2;
+    overflow-wrap:anywhere}
+
+  .twk-toggle{position:relative;width:32px;height:18px;border:0;border-radius:999px;
+    background:rgba(0,0,0,.15);transition:background .15s;cursor:default;padding:0}
+  .twk-toggle[data-on="1"]{background:#34c759}
+  .twk-toggle i{position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;
+    background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25);transition:transform .15s}
+  .twk-toggle[data-on="1"] i{transform:translateX(14px)}
+
+  .twk-num{display:flex;align-items:center;height:26px;padding:0 0 0 8px;
+    border:.5px solid rgba(0,0,0,.1);border-radius:7px;background:rgba(255,255,255,.6)}
+  .twk-num-lbl{font-weight:500;color:rgba(41,38,27,.6);cursor:ew-resize;
+    user-select:none;padding-right:8px}
+  .twk-num input{flex:1;min-width:0;height:100%;border:0;background:transparent;
+    font:inherit;font-variant-numeric:tabular-nums;text-align:right;padding:0 8px 0 0;
+    outline:none;color:inherit;-moz-appearance:textfield}
+  .twk-num input::-webkit-inner-spin-button,.twk-num input::-webkit-outer-spin-button{
+    -webkit-appearance:none;margin:0}
+  .twk-num-unit{padding-right:8px;color:rgba(41,38,27,.45)}
+
+  .twk-btn{appearance:none;height:26px;padding:0 12px;border:0;border-radius:7px;
+    background:rgba(0,0,0,.78);color:#fff;font:inherit;font-weight:500;cursor:default}
+  .twk-btn:hover{background:rgba(0,0,0,.88)}
+  .twk-btn.secondary{background:rgba(0,0,0,.06);color:inherit}
+  .twk-btn.secondary:hover{background:rgba(0,0,0,.1)}
+
+  .twk-swatch{appearance:none;-webkit-appearance:none;width:56px;height:22px;
+    border:.5px solid rgba(0,0,0,.1);border-radius:6px;padding:0;cursor:default;
+    background:transparent;flex-shrink:0}
+  .twk-swatch::-webkit-color-swatch-wrapper{padding:0}
+  .twk-swatch::-webkit-color-swatch{border:0;border-radius:5.5px}
+  .twk-swatch::-moz-color-swatch{border:0;border-radius:5.5px}
+`;
+
+// ── useTweaks ───────────────────────────────────────────────────────────────
+// Single source of truth for tweak values. setTweak persists via the host
+// (__edit_mode_set_keys → host rewrites the EDITMODE block on disk).
+function useTweaks(defaults) {
+  const [values, setValues] = React.useState(defaults);
+  // Accepts either setTweak('key', value) or setTweak({ key: value, ... }) so a
+  // useState-style call doesn't write a "[object Object]" key into the persisted
+  // JSON block.
+  const setTweak = React.useCallback((keyOrEdits, val) => {
+    const edits = typeof keyOrEdits === 'object' && keyOrEdits !== null
+      ? keyOrEdits : { [keyOrEdits]: val };
+    setValues((prev) => ({ ...prev, ...edits }));
+    window.parent.postMessage({ type: '__edit_mode_set_keys', edits }, '*');
+  }, []);
+  return [values, setTweak];
+}
+
+// ── TweaksPanel ─────────────────────────────────────────────────────────────
+// Floating shell. Registers the protocol listener BEFORE announcing
+// availability — if the announce ran first, the host's activate could land
+// before our handler exists and the toolbar toggle would silently no-op.
+// The close button posts __edit_mode_dismissed so the host's toolbar toggle
+// flips off in lockstep; the host echoes __deactivate_edit_mode back which
+// is what actually hides the panel.
+function TweaksPanel({ title = 'Tweaks', children }) {
+  const [open, setOpen] = React.useState(false);
+  const dragRef = React.useRef(null);
+  const offsetRef = React.useRef({ x: 16, y: 16 });
+  const PAD = 16;
+
+  const clampToViewport = React.useCallback(() => {
+    const panel = dragRef.current;
+    if (!panel) return;
+    const w = panel.offsetWidth, h = panel.offsetHeight;
+    const maxRight = Math.max(PAD, window.innerWidth - w - PAD);
+    const maxBottom = Math.max(PAD, window.innerHeight - h - PAD);
+    offsetRef.current = {
+      x: Math.min(maxRight, Math.max(PAD, offsetRef.current.x)),
+      y: Math.min(maxBottom, Math.max(PAD, offsetRef.current.y)),
+    };
+    panel.style.right = offsetRef.current.x + 'px';
+    panel.style.bottom = offsetRef.current.y + 'px';
+  }, []);
+
+  React.useEffect(() => {
+    if (!open) return;
+    clampToViewport();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', clampToViewport);
+      return () => window.removeEventListener('resize', clampToViewport);
+    }
+    const ro = new ResizeObserver(clampToViewport);
+    ro.observe(document.documentElement);
+    return () => ro.disconnect();
+  }, [open, clampToViewport]);
+
+  React.useEffect(() => {
+    const onMsg = (e) => {
+      const t = e?.data?.type;
+      if (t === '__activate_edit_mode') setOpen(true);
+      else if (t === '__deactivate_edit_mode') setOpen(false);
+    };
+    window.addEventListener('message', onMsg);
+    window.parent.postMessage({ type: '__edit_mode_available' }, '*');
+    return () => window.removeEventListener('message', onMsg);
+  }, []);
+
+  const dismiss = () => {
+    setOpen(false);
+    window.parent.postMessage({ type: '__edit_mode_dismissed' }, '*');
+  };
+
+  const onDragStart = (e) => {
+    const panel = dragRef.current;
+    if (!panel) return;
+    const r = panel.getBoundingClientRect();
+    const sx = e.clientX, sy = e.clientY;
+    const startRight = window.innerWidth - r.right;
+    const startBottom = window.innerHeight - r.bottom;
+    const move = (ev) => {
+      offsetRef.current = {
+        x: startRight - (ev.clientX - sx),
+        y: startBottom - (ev.clientY - sy),
+      };
+      clampToViewport();
+    };
+    const up = () => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+  };
+
+  if (!open) return null;
+  return (
+    <>
+      <style>{__TWEAKS_STYLE}</style>
+      <div ref={dragRef} className="twk-panel"
+           style={{ right: offsetRef.current.x, bottom: offsetRef.current.y }}>
+        <div className="twk-hd" onMouseDown={onDragStart}>
+          <b>{title}</b>
+          <button className="twk-x" aria-label="Close tweaks"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={dismiss}>✕</button>
+        </div>
+        <div className="twk-body">{children}</div>
+      </div>
+    </>
+  );
+}
+
+// ── Layout helpers ──────────────────────────────────────────────────────────
+
+function TweakSection({ label, children }) {
+  return (
+    <>
+      <div className="twk-sect">{label}</div>
+      {children}
+    </>
+  );
+}
+
+function TweakRow({ label, value, children, inline = false }) {
+  return (
+    <div className={inline ? 'twk-row twk-row-h' : 'twk-row'}>
+      <div className="twk-lbl">
+        <span>{label}</span>
+        {value != null && <span className="twk-val">{value}</span>}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+// ── Controls ────────────────────────────────────────────────────────────────
+
+function TweakSlider({ label, value, min = 0, max = 100, step = 1, unit = '', onChange }) {
+  return (
+    <TweakRow label={label} value={`${value}${unit}`}>
+      <input type="range" className="twk-slider" min={min} max={max} step={step}
+             value={value} onChange={(e) => onChange(Number(e.target.value))} />
+    </TweakRow>
+  );
+}
+
+function TweakToggle({ label, value, onChange }) {
+  return (
+    <div className="twk-row twk-row-h">
+      <div className="twk-lbl"><span>{label}</span></div>
+      <button type="button" className="twk-toggle" data-on={value ? '1' : '0'}
+              role="switch" aria-checked={!!value}
+              onClick={() => onChange(!value)}><i /></button>
+    </div>
+  );
+}
+
+function TweakRadio({ label, value, options, onChange }) {
+  const trackRef = React.useRef(null);
+  const [dragging, setDragging] = React.useState(false);
+  const opts = options.map((o) => (typeof o === 'object' ? o : { value: o, label: o }));
+  const idx = Math.max(0, opts.findIndex((o) => o.value === value));
+  const n = opts.length;
+
+  // The active value is read by pointer-move handlers attached for the lifetime
+  // of a drag — ref it so a stale closure doesn't fire onChange for every move.
+  const valueRef = React.useRef(value);
+  valueRef.current = value;
+
+  const segAt = (clientX) => {
+    const r = trackRef.current.getBoundingClientRect();
+    const inner = r.width - 4;
+    const i = Math.floor(((clientX - r.left - 2) / inner) * n);
+    return opts[Math.max(0, Math.min(n - 1, i))].value;
+  };
+
+  const onPointerDown = (e) => {
+    setDragging(true);
+    const v0 = segAt(e.clientX);
+    if (v0 !== valueRef.current) onChange(v0);
+    const move = (ev) => {
+      if (!trackRef.current) return;
+      const v = segAt(ev.clientX);
+      if (v !== valueRef.current) onChange(v);
+    };
+    const up = () => {
+      setDragging(false);
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+
+  return (
+    <TweakRow label={label}>
+      <div ref={trackRef} role="radiogroup" onPointerDown={onPointerDown}
+           className={dragging ? 'twk-seg dragging' : 'twk-seg'}>
+        <div className="twk-seg-thumb"
+             style={{ left: `calc(2px + ${idx} * (100% - 4px) / ${n})`,
+                      width: `calc((100% - 4px) / ${n})` }} />
+        {opts.map((o) => (
+          <button key={o.value} type="button" role="radio" aria-checked={o.value === value}>
+            {o.label}
+          </button>
+        ))}
+      </div>
+    </TweakRow>
+  );
+}
+
+function TweakSelect({ label, value, options, onChange }) {
+  return (
+    <TweakRow label={label}>
+      <select className="twk-field" value={value} onChange={(e) => onChange(e.target.value)}>
+        {options.map((o) => {
+          const v = typeof o === 'object' ? o.value : o;
+          const l = typeof o === 'object' ? o.label : o;
+          return <option key={v} value={v}>{l}</option>;
+        })}
+      </select>
+    </TweakRow>
+  );
+}
+
+function TweakText({ label, value, placeholder, onChange }) {
+  return (
+    <TweakRow label={label}>
+      <input className="twk-field" type="text" value={value} placeholder={placeholder}
+             onChange={(e) => onChange(e.target.value)} />
+    </TweakRow>
+  );
+}
+
+function TweakNumber({ label, value, min, max, step = 1, unit = '', onChange }) {
+  const clamp = (n) => {
+    if (min != null && n < min) return min;
+    if (max != null && n > max) return max;
+    return n;
+  };
+  const startRef = React.useRef({ x: 0, val: 0 });
+  const onScrubStart = (e) => {
+    e.preventDefault();
+    startRef.current = { x: e.clientX, val: value };
+    const decimals = (String(step).split('.')[1] || '').length;
+    const move = (ev) => {
+      const dx = ev.clientX - startRef.current.x;
+      const raw = startRef.current.val + dx * step;
+      const snapped = Math.round(raw / step) * step;
+      onChange(clamp(Number(snapped.toFixed(decimals))));
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+  return (
+    <div className="twk-num">
+      <span className="twk-num-lbl" onPointerDown={onScrubStart}>{label}</span>
+      <input type="number" value={value} min={min} max={max} step={step}
+             onChange={(e) => onChange(clamp(Number(e.target.value)))} />
+      {unit && <span className="twk-num-unit">{unit}</span>}
+    </div>
+  );
+}
+
+function TweakColor({ label, value, onChange }) {
+  return (
+    <div className="twk-row twk-row-h">
+      <div className="twk-lbl"><span>{label}</span></div>
+      <input type="color" className="twk-swatch" value={value}
+             onChange={(e) => onChange(e.target.value)} />
+    </div>
+  );
+}
+
+function TweakButton({ label, onClick, secondary = false }) {
+  return (
+    <button type="button" className={secondary ? 'twk-btn secondary' : 'twk-btn'}
+            onClick={onClick}>{label}</button>
+  );
+}
+
+Object.assign(window, {
+  useTweaks, TweaksPanel, TweakSection, TweakRow,
+  TweakSlider, TweakToggle, TweakRadio, TweakSelect,
+  TweakText, TweakNumber, TweakColor, TweakButton,
+});
+
+</script>
+<script type="text/babel">
+/* global React */
+// Shared wireframe primitives. Mid-fi: structural boxes, real type, restrained color.
+
+const { useState } = React;
+
+// ——— Phosphor icon helper (uses CDN webfont via <i> tag) ———
+const Icon = ({ name, weight = "regular", size = 16, style = {}, className = "" }) => (
+  <i
+    className={`ph${weight === "regular" ? "" : `-${weight}`} ph-${name} ${className}`}
+    style={{ fontSize: size, lineHeight: 1, display: "inline-block", ...style }}
+  />
+);
+
+// ——— Tier badge ———
+const TierBadge = ({ tier }) => {
+  const palette = {
+    Free: { bg: "var(--sys-surface-sunken)", fg: "var(--sys-fg-muted)", border: "var(--sys-border)" },
+    Plus: { bg: "hsl(var(--sky-blue-100))", fg: "hsl(var(--sky-blue-900))", border: "hsl(var(--sky-blue-300) / 0.5)" },
+    Pro:  { bg: "hsl(var(--purple-100))",   fg: "hsl(var(--purple-900))",   border: "hsl(var(--purple-300) / 0.5)" },
+  }[tier] || {};
+  return (
+    <span style={{
+      display: "inline-flex", alignItems: "center", gap: 4,
+      padding: "2px 8px", borderRadius: 999,
+      fontFamily: "var(--font-legible)", fontSize: 11, fontWeight: 500,
+      letterSpacing: 0.2,
+      background: palette.bg, color: palette.fg,
+      border: `1px solid ${palette.border}`,
+    }}>{tier}</span>
+  );
+};
+
+// ——— Product icon (simple geometric mark, not real logo) ———
+const ProductMark = ({ product, size = 32 }) => {
+  const config = {
+    Communications: { bg: "hsl(var(--pure-blue-100))", fg: "hsl(var(--pure-blue-900))", icon: "chat-circle" },
+    "Ministry Chat": { bg: "hsl(var(--sage-100))",     fg: "hsl(var(--sage-900))",     icon: "users-three" },
+    People:          { bg: "hsl(var(--green-100))",    fg: "hsl(var(--green-900))",    icon: "user-circle" },
+    "Content Studio":{ bg: "hsl(var(--purple-100))",   fg: "hsl(var(--purple-900))",   icon: "pen-nib" },
+  }[product] || { bg: "var(--sys-surface-sunken)", fg: "var(--sys-fg)", icon: "squares-four" };
+  return (
+    <div style={{
+      width: size, height: size, borderRadius: 6,
+      background: config.bg, color: config.fg,
+      display: "grid", placeItems: "center",
+      flex: "none",
+    }}>
+      <Icon name={config.icon} size={Math.round(size * 0.55)} weight="regular" />
+    </div>
+  );
+};
+
+// ——— Usage meter ———
+const UsageMeter = ({ used, total, label = "Tokens", unit = "", showLabel = true, accent = "var(--sys-fg)" }) => {
+  const pct = Math.min(100, Math.round((used / total) * 100));
+  const isHigh = pct >= 80;
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 4, width: "100%" }}>
+      {showLabel && (
+        <div style={{
+          display: "flex", justifyContent: "space-between",
+          fontSize: 11, color: "var(--sys-fg-muted)",
+          fontFamily: "var(--font-legible)",
+        }}>
+          <span>{label}</span>
+          <span style={{ fontVariantNumeric: "tabular-nums" }}>
+            {used.toLocaleString()}{unit} / {total.toLocaleString()}{unit}
+          </span>
+        </div>
+      )}
+      <div style={{
+        height: 4, borderRadius: 999, background: "var(--sys-surface-sunken)",
+        overflow: "hidden",
+      }}>
+        <div style={{
+          width: `${pct}%`, height: "100%",
+          background: isHigh ? "hsl(var(--yellow-500))" : accent,
+          borderRadius: 999,
+          transition: "width var(--duration-base) var(--ease-standard)",
+        }} />
+      </div>
+    </div>
+  );
+};
+
+// ——— Wire button (mid-fi) ———
+const WireButton = ({ children, variant = "secondary", size = "sm", icon, iconRight, style = {}, full, ...rest }) => {
+  const sizes = {
+    xs: { h: 24, px: 10, fs: 12 },
+    sm: { h: 32, px: 12, fs: 13 },
+    md: { h: 40, px: 16, fs: 14 },
+  }[size];
+  const variants = {
+    primary:   { bg: "var(--primary)", fg: "var(--primary-fg)", border: "var(--primary)" },
+    secondary: { bg: "var(--sys-surface-highlight)", fg: "var(--sys-fg)", border: "var(--sys-border)" },
+    ghost:     { bg: "transparent", fg: "var(--sys-fg)", border: "transparent" },
+  }[variant];
+  return (
+    <button
+      style={{
+        height: sizes.h, padding: `0 ${sizes.px}px`,
+        borderRadius: 999,
+        background: variants.bg, color: variants.fg,
+        border: `1px solid ${variants.border}`,
+        fontFamily: "var(--font-legible)", fontSize: sizes.fs, fontWeight: 500,
+        letterSpacing: "var(--tracking-body)",
+        display: "inline-flex", alignItems: "center", gap: 6,
+        cursor: "pointer", whiteSpace: "nowrap",
+        width: full ? "100%" : "auto",
+        justifyContent: full ? "center" : "flex-start",
+        ...style,
+      }}
+      {...rest}
+    >
+      {icon && <Icon name={icon} size={sizes.fs + 1} />}
+      <span>{children}</span>
+      {iconRight && <Icon name={iconRight} size={sizes.fs + 1} />}
+    </button>
+  );
+};
+
+// ——— Card shell (no border, sunken) or standard ———
+const WireCard = ({ children, style = {}, padded = true, sunken = false, hover = false }) => (
+  <div style={{
+    background: sunken ? "var(--sys-surface-sunken)" : "var(--sys-surface-highlight)",
+    border: sunken ? "none" : "1px solid var(--sys-border-subtle)",
+    borderRadius: 12,
+    padding: padded ? 20 : 0,
+    ...style,
+  }}>{children}</div>
+);
+
+// ——— Kebab menu ———
+const KebabMenu = ({ open, onToggle, items = ["Change plan tier", "Add seats", "Go to app settings", "Cancel plan"] }) => (
+  <div style={{ position: "relative" }}>
+    <button
+      onClick={onToggle}
+      aria-label="More options"
+      style={{
+        width: 28, height: 28, borderRadius: 999,
+        background: open ? "var(--sys-surface-target)" : "transparent",
+        border: "none", color: "var(--sys-fg-muted)",
+        display: "grid", placeItems: "center", cursor: "pointer",
+      }}
+    >
+      <Icon name="dots-three-vertical" weight={open ? "bold" : "regular"} size={18} />
+    </button>
+    {open && (
+      <div style={{
+        position: "absolute", top: "calc(100% + 4px)", right: 0,
+        background: "var(--sys-surface-highlight)",
+        border: "1px solid var(--sys-border)",
+        borderRadius: 10,
+        boxShadow: "var(--shadow-sys-lg-diffused)",
+        padding: 4, minWidth: 200, zIndex: 20,
+      }}>
+        {items.map((item, i) => {
+          const danger = item === "Cancel plan";
+          return (
+            <button key={item} style={{
+              display: "flex", alignItems: "center", gap: 10,
+              width: "100%", padding: "8px 10px",
+              border: "none", background: "transparent",
+              fontFamily: "var(--font-legible)", fontSize: 13,
+              color: danger ? "var(--sys-fg-danger)" : "var(--sys-fg)",
+              borderRadius: 6, cursor: "pointer", textAlign: "left",
+              borderTop: i === items.length - 1 ? "1px solid var(--sys-border-subtle)" : "none",
+              marginTop: i === items.length - 1 ? 4 : 0,
+              paddingTop: i === items.length - 1 ? 12 : 8,
+            }}
+            onMouseEnter={(e) => e.currentTarget.style.background = danger ? "hsl(var(--red-100) / 0.5)" : "var(--sys-surface-target)"}
+            onMouseLeave={(e) => e.currentTarget.style.background = "transparent"}
+            >
+              <Icon name={
+                item === "Change plan tier" ? "arrows-left-right" :
+                item === "Add seats" ? "user-plus" :
+                item === "Go to app settings" ? "gear-six" :
+                "x-circle"
+              } size={14} />
+              {item}
+            </button>
+          );
+        })}
+      </div>
+    )}
+  </div>
+);
+
+// ——— Section heading ———
+const SectionLabel = ({ children, action, style = {} }) => (
+  <div style={{
+    display: "flex", alignItems: "baseline", justifyContent: "space-between",
+    marginBottom: 12, ...style,
+  }}>
+    <h3 style={{
+      fontFamily: "var(--font-sans)", fontWeight: 300,
+      fontSize: 18, lineHeight: "24px",
+      letterSpacing: "var(--tracking-heading)",
+      color: "var(--sys-fg)",
+      margin: 0,
+    }}>{children}</h3>
+    {action}
+  </div>
+);
+
+// ——— Page heading (display) ———
+const PageHeading = ({ eyebrow, title, subtitle }) => (
+  <div style={{ marginBottom: 32 }}>
+    {eyebrow && (
+      <div style={{
+        fontFamily: "var(--font-mono)", fontSize: 11, textTransform: "uppercase",
+        letterSpacing: 1, color: "var(--sys-fg-muted)", marginBottom: 12,
+      }}>{eyebrow}</div>
+    )}
+    <h1 style={{
+      fontFamily: "var(--font-sans)", fontWeight: 300,
+      fontSize: 44, lineHeight: "52px",
+      letterSpacing: "var(--tracking-heading)",
+      margin: 0,
+    }}>{title}</h1>
+    {subtitle && (
+      <p style={{
+        marginTop: 8, fontSize: 15, color: "var(--sys-fg-muted)",
+        maxWidth: 540,
+      }}>{subtitle}</p>
+    )}
+  </div>
+);
+
+// ——— Billing-period segmented ———
+const BillingToggle = ({ value = "Monthly" }) => (
+  <div style={{
+    display: "inline-flex",
+    background: "var(--sys-surface-sunken)",
+    borderRadius: 999,
+    padding: 3,
+    fontFamily: "var(--font-legible)", fontSize: 12, fontWeight: 500,
+  }}>
+    {["Monthly", "Yearly"].map(opt => {
+      const active = opt === value;
+      return (
+        <span key={opt} style={{
+          padding: "5px 12px", borderRadius: 999,
+          background: active ? "var(--sys-surface-highlight)" : "transparent",
+          color: active ? "var(--sys-fg)" : "var(--sys-fg-muted)",
+          boxShadow: active ? "var(--shadow-sys-sm)" : "none",
+          display: "inline-flex", alignItems: "center", gap: 4,
+        }}>
+          {opt}
+          {opt === "Yearly" && (
+            <span style={{
+              fontSize: 9.5, padding: "1px 5px", borderRadius: 999,
+              background: active ? "hsl(var(--green-100))" : "transparent",
+              color: active ? "hsl(var(--green-900))" : "var(--sys-fg-muted)",
+              fontWeight: 600,
+            }}>−15%</span>
+          )}
+        </span>
+      );
+    })}
+  </div>
+);
+
+// ——— Announcement card ———
+const Announcement = ({ severity = "info", title, body, action }) => {
+  const palette = {
+    danger:  { bg: "hsl(var(--red-100))",    border: "hsl(var(--red-300) / 0.5)",    fg: "hsl(var(--red-500))",    icon: "warning-octagon", iconWeight: "fill" },
+    warning: { bg: "hsl(var(--yellow-100))", border: "hsl(var(--yellow-300) / 0.6)", fg: "hsl(var(--yellow-500))", icon: "warning",         iconWeight: "fill" },
+    info:    { bg: "hsl(var(--pure-blue-100))", border: "hsl(var(--pure-blue-300) / 0.5)", fg: "hsl(var(--pure-blue-500))", icon: "info", iconWeight: "fill" },
+  }[severity];
+  return (
+    <div style={{
+      padding: 14, borderRadius: 10,
+      background: palette.bg, border: `1px solid ${palette.border}`,
+      display: "flex", gap: 10, alignItems: "flex-start",
+    }}>
+      <Icon name={palette.icon} weight={palette.iconWeight} size={18} style={{ color: palette.fg, marginTop: 1 }} />
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{
+          fontFamily: "var(--font-legible)", fontSize: 13, fontWeight: 600,
+          color: "var(--sys-fg)", marginBottom: 2,
+        }}>{title}</div>
+        <div style={{ fontSize: 12.5, color: "var(--sys-fg-muted)", lineHeight: 1.4 }}>{body}</div>
+        {action && (
+          <button style={{
+            marginTop: 8, padding: 0, background: "transparent", border: "none",
+            color: palette.fg, fontFamily: "var(--font-legible)",
+            fontSize: 12.5, fontWeight: 600, cursor: "pointer",
+            display: "inline-flex", alignItems: "center", gap: 4,
+          }}>{action} <Icon name="arrow-right" size={12} weight="bold" /></button>
+        )}
+      </div>
+    </div>
+  );
+};
+
+// Make available globally for other Babel scripts
+Object.assign(window, {
+  Icon, TierBadge, ProductMark, UsageMeter,
+  WireButton, WireCard, KebabMenu, SectionLabel, PageHeading,
+  BillingToggle, Announcement,
+});
+
+</script>
+<script type="text/babel">
+/* global React, ProductMark, TierBadge, UsageMeter, WireButton, WireCard, KebabMenu, SectionLabel, PageHeading, BillingToggle, Announcement, Icon */
+
+// Shared org data — mid-size church (~120 seats), 4 active products
+const ORG = {
+  name: "Cedar Ridge Church",
+  totalMonthly: 487,
+  totalYearly: 4970,
+  renewal: "May 14, 2026",
+  paymentMethod: { brand: "Visa", last4: "4242", exp: "08/27" },
+  billingAddress: "1820 Cedar Ridge Way, Austin, TX 78704",
+  invoices: [
+    { id: "INV-2026-0418", date: "Apr 14, 2026", amount: 487.00, status: "Paid" },
+    { id: "INV-2026-0317", date: "Mar 14, 2026", amount: 487.00, status: "Paid" },
+    { id: "INV-2026-0214", date: "Feb 14, 2026", amount: 412.00, status: "Paid" },
+    { id: "INV-2026-0117", date: "Jan 14, 2026", amount: 412.00, status: "Paid" },
+    { id: "INV-2025-1216", date: "Dec 14, 2025", amount: 412.00, status: "Paid" },
+  ],
+  products: [
+    {
+      name: "Communications",
+      tier: "Pro",
+      seatsUsed: 24, seatsTotal: 30,
+      cost: 189,
+      meter: { used: 184_320, total: 250_000, label: "Messages sent", unit: "" },
+      blurb: "Email, SMS & push for the whole org",
+    },
+    {
+      name: "Ministry Chat",
+      tier: "Plus",
+      seatsUsed: 86, seatsTotal: 120,
+      cost: 96,
+      meter: { used: 1_240_000, total: 1_500_000, label: "AI tokens", unit: "" },
+      blurb: "Pastoral AI assistant for staff",
+    },
+    {
+      name: "People",
+      tier: "Pro",
+      seatsUsed: 118, seatsTotal: 120,
+      cost: 142,
+      meter: { used: 8_640, total: 10_000, label: "Member records", unit: "" },
+      blurb: "Member directory & engagement",
+    },
+    {
+      name: "Content Studio",
+      tier: "Plus",
+      seatsUsed: 8, seatsTotal: 15,
+      cost: 60,
+      meter: { used: 412, total: 500, label: "Generations", unit: "" },
+      blurb: "Sermon prep & social content",
+    },
+  ],
+};
+
+// Powerpacks — add-ons that extend product capabilities
+const POWERPACKS = {
+  active: [
+    { id: "comm-msg-10k",  product: "Communications", name: "Message Boost",     provides: "+10,000 messages",    qty: 2, unitCost: 25 },
+    { id: "comm-sms-pack", product: "Communications", name: "SMS Pack",          provides: "+2,500 SMS",          qty: 1, unitCost: 40 },
+    { id: "ms-tokens-1m",  product: "Ministry Chat",  name: "Token Pack",        provides: "+1M AI tokens",       qty: 1, unitCost: 30 },
+    { id: "cs-gen-250",    product: "Content Studio", name: "Generation Pack",   provides: "+250 generations",    qty: 3, unitCost: 15 },
+  ],
+  available: [
+    { id: "comm-priority", product: "Communications", name: "Priority Delivery",  provides: "Skip queue · faster send",     unitCost: 50 },
+    { id: "ms-voice",      product: "Ministry Chat",  name: "Voice Mode",         provides: "Voice chat for staff",          unitCost: 35 },
+    { id: "people-import", product: "People",         name: "Bulk Import",        provides: "Unlimited member imports",     unitCost: 20 },
+    { id: "cs-brand-kit",  product: "Content Studio", name: "Brand Kit Pro",      provides: "Custom fonts & templates",     unitCost: 25 },
+    { id: "people-segments", product: "People",       name: "Smart Segments",     provides: "AI-powered groups",             unitCost: 30 },
+  ],
+};
+
+window.ORG = ORG;
+window.POWERPACKS = POWERPACKS;
+
+</script>
+<script type="text/babel">
+/* global React, POWERPACKS, ProductMark, WireButton, Icon */
+
+const { useState: usePPState } = React;
+
+// Active powerpack row — shows what it provides + qty stepper + remove
+const PowerpackRow = ({ pp, compact = false }) => {
+  const [qty, setQty] = usePPState(pp.qty);
+  return (
+    <div style={{
+      display: "grid",
+      gridTemplateColumns: compact ? "1fr auto auto" : "1.4fr 1fr auto auto",
+      alignItems: "center", gap: 12,
+      padding: compact ? "10px 0" : "12px 0",
+      borderBottom: "1px dotted var(--sys-border)",
+      fontSize: 13,
+    }}>
+      <div style={{ minWidth: 0 }}>
+        <div style={{ fontFamily: "var(--font-legible)", fontWeight: 500, fontSize: 13 }}>{pp.name}</div>
+        <div style={{ fontSize: 11.5, color: "var(--sys-fg-muted)" }}>{pp.provides}</div>
+      </div>
+      {!compact && (
+        <div style={{ fontVariantNumeric: "tabular-nums", fontSize: 12, color: "var(--sys-fg-muted)" }}>
+          ${pp.unitCost} × {qty} = <span style={{ color: "var(--sys-fg)", fontWeight: 500 }}>${pp.unitCost * qty}/mo</span>
+        </div>
+      )}
+      <div style={{
+        display: "inline-flex", alignItems: "center",
+        border: "1px solid var(--sys-border)", borderRadius: 999,
+        background: "var(--sys-surface-highlight)",
+        height: 26, overflow: "hidden",
+      }}>
+        <button
+          onClick={() => setQty(Math.max(0, qty - 1))}
+          style={{ width: 26, height: 26, border: "none", background: "transparent", cursor: "pointer", display: "grid", placeItems: "center", color: "var(--sys-fg-muted)" }}
+          aria-label="Decrease"
+        ><Icon name="minus" size={12} weight="bold" /></button>
+        <div style={{ minWidth: 22, textAlign: "center", fontSize: 12, fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums" }}>{qty}</div>
+        <button
+          onClick={() => setQty(qty + 1)}
+          style={{ width: 26, height: 26, border: "none", background: "transparent", cursor: "pointer", display: "grid", placeItems: "center", color: "var(--sys-fg-muted)" }}
+          aria-label="Increase"
+        ><Icon name="plus" size={12} weight="bold" /></button>
+      </div>
+      <button
+        aria-label="Remove powerpack"
+        style={{
+          width: 26, height: 26, borderRadius: 999,
+          border: "none", background: "transparent",
+          color: "var(--sys-fg-muted)", cursor: "pointer",
+          display: "grid", placeItems: "center",
+        }}
+      ><Icon name="trash" size={13} /></button>
+    </div>
+  );
+};
+
+// Product group header inside the active powerpacks list
+const PowerpackProductGroup = ({ product, packs, compact }) => (
+  <div style={{ marginBottom: 14 }}>
+    <div style={{
+      display: "flex", alignItems: "center", gap: 10,
+      padding: "0 0 8px",
+    }}>
+      <ProductMark product={product} size={22} />
+      <div style={{ fontFamily: "var(--font-sans)", fontWeight: 400, fontSize: 13, letterSpacing: "-0.1px" }}>{product}</div>
+      <div style={{ fontSize: 11, color: "var(--sys-fg-muted)", fontFamily: "var(--font-mono)" }}>
+        {packs.length} pack{packs.length !== 1 ? "s" : ""}
+      </div>
+    </div>
+    <div>
+      {packs.map(pp => <PowerpackRow key={pp.id} pp={pp} compact={compact} />)}
+    </div>
+  </div>
+);
+
+// Available powerpack tile
+const AvailablePowerpack = ({ pp }) => (
+  <div style={{
+    border: "1px solid var(--sys-border-subtle)",
+    borderRadius: 10,
+    background: "var(--sys-surface-highlight)",
+    padding: 14,
+    display: "flex", flexDirection: "column", gap: 8,
+  }}>
+    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+      <ProductMark product={pp.product} size={22} />
+      <div style={{ fontSize: 11, color: "var(--sys-fg-muted)", fontFamily: "var(--font-mono)", textTransform: "uppercase", letterSpacing: 0.5 }}>{pp.product}</div>
+    </div>
+    <div>
+      <div style={{ fontFamily: "var(--font-sans)", fontWeight: 400, fontSize: 14, letterSpacing: "-0.1px" }}>{pp.name}</div>
+      <div style={{ fontSize: 12, color: "var(--sys-fg-muted)", marginTop: 2, lineHeight: 1.4 }}>{pp.provides}</div>
+    </div>
+    <div style={{
+      display: "flex", justifyContent: "space-between", alignItems: "center",
+      marginTop: 4, paddingTop: 8,
+      borderTop: "1px solid var(--sys-border-subtle)",
+    }}>
+      <div style={{ fontFamily: "var(--font-sans)", fontWeight: 300, fontSize: 14, fontVariantNumeric: "tabular-nums" }}>
+        ${pp.unitCost}<span style={{ fontSize: 11, color: "var(--sys-fg-muted)" }}> /mo</span>
+      </div>
+      <WireButton variant="secondary" size="xs" icon="plus">Add</WireButton>
+    </div>
+  </div>
+);
+
+// Group active powerpacks by product
+const groupActive = (packs) => {
+  const groups = {};
+  for (const p of packs) {
+    if (!groups[p.product]) groups[p.product] = [];
+    groups[p.product].push(p);
+  }
+  return groups;
+};
+
+// Sum total $ across active packs
+const totalActive = (packs) => packs.reduce((sum, p) => sum + p.unitCost * p.qty, 0);
+
+window.PowerpackRow = PowerpackRow;
+window.PowerpackProductGroup = PowerpackProductGroup;
+window.AvailablePowerpack = AvailablePowerpack;
+window.groupActivePowerpacks = groupActive;
+window.totalActivePowerpacks = totalActive;
+
+</script>
+<script type="text/babel">
+/* global React, ORG, POWERPACKS, ProductMark, TierBadge, UsageMeter, WireButton, WireCard, KebabMenu, SectionLabel, PageHeading, BillingToggle, Announcement, Icon, PowerpackProductGroup, AvailablePowerpack, groupActivePowerpacks, totalActivePowerpacks */
+
+const { useState } = React;
+
+// ============================================================
+// VARIATION 1 — CLASSIC BENTO
+// 2-col vertical product cards, summary spans top, banner upsell mid-flow,
+// right rail stacked. The "default" baseline.
+// ============================================================
+const V1 = ({ showUpsells = true }) => {
+  const [openKebab, setOpenKebab] = useState("Communications"); // open by default
+
+  const SummaryCard = () => (
+    <WireCard padded={false} style={{ padding: 0, overflow: "hidden" }}>
+      <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr 1fr", gap: 0 }}>
+        <div style={{ padding: 24, borderRight: "1px solid var(--sys-border-subtle)" }}>
+          <div style={{ fontSize: 12, color: "var(--sys-fg-muted)", marginBottom: 6, fontFamily: "var(--font-legible)" }}>Current billing period</div>
+          <div style={{
+            fontFamily: "var(--font-sans)", fontWeight: 300,
+            fontSize: 44, lineHeight: 1, letterSpacing: "-0.5px",
+            display: "flex", alignItems: "baseline", gap: 4,
+          }}>
+            <span style={{ fontSize: 22, color: "var(--sys-fg-muted)" }}>$</span>
+            <span style={{ fontVariantNumeric: "tabular-nums" }}>{ORG.totalMonthly}</span>
+            <span style={{ fontSize: 14, color: "var(--sys-fg-muted)", marginLeft: 6, fontFamily: "var(--font-legible)" }}>/ month</span>
+          </div>
+          <div style={{ marginTop: 14 }}><BillingToggle value="Monthly" /></div>
+        </div>
+        <div style={{ padding: 24, borderRight: "1px solid var(--sys-border-subtle)" }}>
+          <div style={{ fontSize: 12, color: "var(--sys-fg-muted)", marginBottom: 6 }}>Next renewal</div>
+          <div style={{ fontFamily: "var(--font-sans)", fontWeight: 300, fontSize: 22, letterSpacing: "-0.3px" }}>{ORG.renewal}</div>
+          <div style={{ marginTop: 8, fontSize: 12, color: "var(--sys-fg-muted)", display: "flex", alignItems: "center", gap: 6 }}>
+            <Icon name="calendar-blank" size={12} /> in 16 days
+          </div>
+        </div>
+        <div style={{ padding: 24 }}>
+          <div style={{ fontSize: 12, color: "var(--sys-fg-muted)", marginBottom: 6 }}>Active products</div>
+          <div style={{ fontFamily: "var(--font-sans)", fontWeight: 300, fontSize: 22, letterSpacing: "-0.3px" }}>4 of 7</div>
+          <div style={{ marginTop: 8, fontSize: 12, color: "var(--sys-fg-muted)" }}>
+            <span style={{ color: "hsl(var(--green-500))", fontWeight: 600 }}>120 seats</span> across org
+          </div>
+        </div>
+      </div>
+    </WireCard>
+  );
+
+  const ProductCard = ({ p }) => {
+    const open = openKebab === p.name;
+    return (
+      <WireCard style={{ position: "relative" }}>
+        <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, marginBottom: 14 }}>
+          <div style={{ display: "flex", gap: 12, alignItems: "center", minWidth: 0 }}>
+            <ProductMark product={p.name} size={36} />
+            <div style={{ minWidth: 0 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <div style={{ fontFamily: "var(--font-sans)", fontWeight: 400, fontSize: 16, letterSpacing: "-0.2px" }}>{p.name}</div>
+                <TierBadge tier={p.tier} />
+              </div>
+              <div style={{ fontSize: 12, color: "var(--sys-fg-muted)", marginTop: 2 }}>{p.blurb}</div>
+            </div>
+          </div>
+          <KebabMenu open={open} onToggle={() => setOpenKebab(open ? null : p.name)} />
+        </div>
+
+        <div style={{
+          display: "flex", justifyContent: "space-between", alignItems: "baseline",
+          padding: "12px 0", borderTop: "1px solid var(--sys-border-subtle)", borderBottom: "1px solid var(--sys-border-subtle)",
+          marginBottom: 14,
+        }}>
+          <div>
+            <div style={{ fontSize: 11, color: "var(--sys-fg-muted)", textTransform: "uppercase", letterSpacing: 0.5 }}>Seats</div>
+            <div style={{ fontFamily: "var(--font-sans)", fontSize: 18, fontWeight: 300, letterSpacing: "-0.2px", marginTop: 2 }}>
+              {p.seatsUsed}<span style={{ color: "var(--sys-fg-muted)", fontSize: 13 }}> / {p.seatsTotal}</span>
+            </div>
+          </div>
+          <div style={{ textAlign: "right" }}>
+            <div style={{ fontSize: 11, color: "var(--sys-fg-muted)", textTransform: "uppercase", letterSpacing: 0.5 }}>Cost / mo</div>
+            <div style={{ fontFamily: "var(--font-sans)", fontSize: 18, fontWeight: 300, letterSpacing: "-0.2px", marginTop: 2, fontVariantNumeric: "tabular-nums" }}>
+              ${p.cost}
+            </div>
+          </div>
+        </div>
+
+        <UsageMeter used={p.meter.used} total={p.meter.total} label={p.meter.label} unit={p.meter.unit} />
+      </WireCard>
+    );
+  };
+
+  const AddProductTile = () => (
+    <button style={{
+      borderRadius: 12,
+      border: "1.5px dashed var(--sys-border)",
+      background: "transparent",
+      padding: 20, minHeight: 220,
+      display: "flex", flexDirection: "column",
+      alignItems: "center", justifyContent: "center", gap: 8,
+      cursor: "pointer", color: "var(--sys-fg-muted)",
+      fontFamily: "var(--font-legible)",
+    }}>
+      <div style={{
+        width: 40, height: 40, borderRadius: 999,
+        background: "var(--sys-surface-sunken)",
+        display: "grid", placeItems: "center",
+      }}>
+        <Icon name="plus" size={20} />
+      </div>
+      <div style={{ fontFamily: "var(--font-sans)", fontWeight: 400, fontSize: 15, color: "var(--sys-fg)" }}>Add a product</div>
+      <div style={{ fontSize: 12.5, textAlign: "center", maxWidth: 180 }}>Explore more products to extend your org</div>
+    </button>
+  );
+
+  // Right rail
+  const InvoiceHistory = () => (
+    <WireCard>
+      <SectionLabel action={<a style={{ fontSize: 12, color: "var(--sys-fg-muted)", textDecoration: "none" }}>View all</a>}>Invoice history</SectionLabel>
+      <div style={{ display: "flex", flexDirection: "column" }}>
+        {ORG.invoices.slice(0, 4).map((inv, i) => (
+          <div key={inv.id} style={{
+            display: "grid",
+            gridTemplateColumns: "1fr auto auto",
+            alignItems: "center", gap: 12,
+            padding: "10px 0",
+            borderTop: i === 0 ? "none" : "1px solid var(--sys-border-subtle)",
+            fontSize: 13,
+          }}>
+            <div>
+              <div style={{ fontFamily: "var(--font-legible)", fontWeight: 500 }}>{inv.date}</div>
+              <div style={{ fontSize: 11, color: "var(--sys-fg-muted)", fontFamily: "var(--font-mono)" }}>{inv.id}</div>
+            </div>
+            <div style={{ fontVariantNumeric: "tabular-nums", color: "var(--sys-fg)" }}>${inv.amount.toFixed(2)}</div>
+            <button style={{
+              width: 28, height: 28, borderRadius: 999,
+              border: "none", background: "transparent",
+              color: "var(--sys-fg-muted)", cursor: "pointer",
+              display: "grid", placeItems: "center",
+            }}><Icon name="download-simple" size={14} /></button>
+          </div>
+        ))}
+      </div>
+    </WireCard>
+  );
+
+  const BillingInfo = () => (
+    <WireCard>
+      <SectionLabel>Billing information</SectionLabel>
+      <div style={{
+        display: "flex", alignItems: "center", gap: 12,
+        padding: "12px 14px",
+        background: "var(--sys-surface-sunken)",
+        borderRadius: 8, marginBottom: 12,
+      }}>
+        <div style={{
+          width: 36, height: 24, borderRadius: 4,
+          background: "linear-gradient(135deg, hsl(var(--ink-800)), hsl(var(--ink-600)))",
+          display: "grid", placeItems: "center", color: "white",
+          fontFamily: "var(--font-sans)", fontSize: 9, fontWeight: 700, letterSpacing: 0.4,
+        }}>VISA</div>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontFamily: "var(--font-legible)", fontSize: 13, fontWeight: 500 }}>•••• •••• •••• {ORG.paymentMethod.last4}</div>
+          <div style={{ fontSize: 11, color: "var(--sys-fg-muted)" }}>Expires {ORG.paymentMethod.exp}</div>
+        </div>
+      </div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <WireButton variant="secondary" size="sm" full icon="credit-card">Update payment method</WireButton>
+        <WireButton variant="ghost" size="sm" full icon="map-pin">Update billing information</WireButton>
+      </div>
+    </WireCard>
+  );
+
+  const Announcements = () => (
+    <WireCard>
+      <SectionLabel>Announcements</SectionLabel>
+      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        <Announcement
+          severity="danger"
+          title="Payment failed for INV-2026-0418"
+          body="Your card ending in 4242 was declined. Update your payment method to avoid service interruption."
+          action="Retry payment"
+        />
+        <Announcement
+          severity="warning"
+          title="Approaching seat limit"
+          body="People is at 118 of 120 seats. Add seats to keep onboarding new members."
+          action="Add seats"
+        />
+        <Announcement
+          severity="info"
+          title="Annual renewal coming up"
+          body="Your subscription renews May 14. Switch to yearly billing and save 15%."
+          action="Switch to yearly"
+        />
+      </div>
+    </WireCard>
+  );
+
+  // Upsells
+  const InlineBundleBanner = () => (
+    <div style={{
+      borderRadius: 12,
+      background: "linear-gradient(95deg, hsl(var(--sage-100)), hsl(var(--pure-blue-100)))",
+      border: "1px solid hsl(var(--sage-300) / 0.4)",
+      padding: "16px 20px",
+      display: "flex", alignItems: "center", gap: 16,
+    }}>
+      <div style={{
+        width: 36, height: 36, borderRadius: 10,
+        background: "var(--sys-surface-highlight)",
+        display: "grid", placeItems: "center", flex: "none",
+      }}>
+        <Icon name="sparkle" weight="fill" size={18} style={{ color: "hsl(var(--sage-500))" }} />
+      </div>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ fontFamily: "var(--font-sans)", fontWeight: 400, fontSize: 15, letterSpacing: "-0.2px" }}>
+          Save 15% with annual billing
+        </div>
+        <div style={{ fontSize: 12.5, color: "var(--sys-fg-muted)", marginTop: 2 }}>
+          Switch to yearly and you'd save <strong style={{ color: "var(--sys-fg)" }}>$876 / year</strong> across your current 4 products.
+        </div>
+      </div>
+      <WireButton variant="primary" size="sm">Switch to yearly</WireButton>
+      <button style={{ background: "transparent", border: "none", color: "var(--sys-fg-muted)", cursor: "pointer", padding: 4 }}>
+        <Icon name="x" size={14} />
+      </button>
+    </div>
+  );
+
+  const TrialUpsell = () => (
+    <WireCard style={{ borderStyle: "solid", borderColor: "var(--sys-border-subtle)" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 10 }}>
+        <ProductMark product="Content Studio" size={32} />
+        <div style={{ flex: 1 }}>
+          <div style={{
+            fontFamily: "var(--font-mono)", fontSize: 10, textTransform: "uppercase",
+            letterSpacing: 1, color: "var(--sys-fg-muted)", marginBottom: 2,
+          }}>Try free for 30 days</div>
+          <div style={{ fontFamily: "var(--font-sans)", fontWeight: 400, fontSize: 14 }}>Giving by gloo</div>
+        </div>
+      </div>
+      <div style={{ fontSize: 12.5, color: "var(--sys-fg-muted)", lineHeight: 1.45, marginBottom: 12 }}>
+        Online giving with built-in tax statements. No credit card required.
+      </div>
+      <WireButton variant="secondary" size="xs" iconRight="arrow-right">Start free trial</WireButton>
+    </WireCard>
+  );
+
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "1fr 320px", gap: 24, alignItems: "start" }}>
+      {/* MAIN */}
+      <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
+        <SummaryCard />
+
+        <div>
+          <SectionLabel action={
+            <span style={{ fontSize: 12, color: "var(--sys-fg-muted)", fontFamily: "var(--font-mono)" }}>4 ACTIVE</span>
+          }>Subscribed products</SectionLabel>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+            {ORG.products.map(p => <ProductCard key={p.name} p={p} />)}
+            <AddProductTile />
+          </div>
+        </div>
+
+        {/* POWERPACKS */}
+        <div>
+          <SectionLabel action={
+            <span style={{ fontSize: 12, color: "var(--sys-fg-muted)", fontFamily: "var(--font-mono)" }}>
+              {POWERPACKS.active.length} ACTIVE · ${totalActivePowerpacks(POWERPACKS.active)}/MO
+            </span>
+          }>Powerpacks</SectionLabel>
+          <p style={{ fontSize: 13, color: "var(--sys-fg-muted)", marginTop: -4, marginBottom: 14, maxWidth: 560 }}>
+            Add-ons that extend a product's capabilities beyond your plan tier.
+          </p>
+          <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 16, alignItems: "start" }}>
+            <WireCard>
+              <div style={{
+                fontFamily: "var(--font-mono)", fontSize: 10.5,
+                textTransform: "uppercase", letterSpacing: 0.8,
+                color: "var(--sys-fg-muted)", marginBottom: 10,
+              }}>Active by product</div>
+              {Object.entries(groupActivePowerpacks(POWERPACKS.active)).map(([product, packs]) => (
+                <PowerpackProductGroup key={product} product={product} packs={packs} />
+              ))}
+            </WireCard>
+            <WireCard sunken style={{ background: "var(--sys-surface-sunken)" }}>
+              <div style={{
+                fontFamily: "var(--font-mono)", fontSize: 10.5,
+                textTransform: "uppercase", letterSpacing: 0.8,
+                color: "var(--sys-fg-muted)", marginBottom: 10,
+              }}>Available to add</div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {POWERPACKS.available.slice(0, 4).map(pp => <AvailablePowerpack key={pp.id} pp={pp} />)}
+              </div>
+              <button style={{
+                marginTop: 10, width: "100%", padding: "10px 12px",
+                border: "1px dashed var(--sys-border)", background: "transparent",
+                borderRadius: 8, color: "var(--sys-fg-muted)",
+                fontFamily: "var(--font-legible)", fontSize: 12.5,
+                cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
+              }}>
+                <Icon name="grid-four" size={13} /> Browse all powerpacks
+              </button>
+            </WireCard>
+          </div>
+        </div>
+
+        {showUpsells && <InlineBundleBanner />}
+      </div>
+
+      {/* RIGHT RAIL */}
+      <div style={{ display: "flex", flexDirection: "column", gap: 16, position: "sticky", top: 24 }}>
+        <Announcements />
+        <BillingInfo />
+        <InvoiceHistory />
+        {showUpsells && <TrialUpsell />}
+      </div>
+    </div>
+  );
+};
+
+window.V1 = V1;
+
+</script>
+<script type="text/babel">
+/* global React, ORG, POWERPACKS, ProductMark, TierBadge, UsageMeter, WireButton, WireCard, KebabMenu, SectionLabel, BillingToggle, Announcement, Icon, PowerpackProductGroup, AvailablePowerpack, groupActivePowerpacks, totalActivePowerpacks */
+
+const { useState: useState2 } = React;
+
+// ============================================================
+// VARIATION 2 — EDITORIAL / SPACIOUS
+// Single-column horizontal product cards (lots of room per card),
+// summary as a hero strip, upsells inline as full-width nudges.
+// ============================================================
+const V2 = ({ showUpsells = true }) => {
+  const [openKebab, setOpenKebab] = useState2(null);
+
+  const HeroSummary = () => (
+    <div style={{
+      padding: "32px 0 24px",
+      borderBottom: "1px solid var(--sys-border-subtle)",
+      display: "grid", gridTemplateColumns: "1.6fr 1fr 1fr auto", gap: 32, alignItems: "center",
+    }}>
+      <div>
+        <div style={{ fontSize: 12, color: "var(--sys-fg-muted)", marginBottom: 10, fontFamily: "var(--font-mono)", textTransform: "uppercase", letterSpacing: 1 }}>
+          Current period · {ORG.renewal.split(",")[0].split(" ").slice(0, 2).join(" ")} – May 14
+        </div>
+        <div style={{
+          fontFamily: "var(--font-sans)", fontWeight: 100,
+          fontSize: 64, lineHeight: 1, letterSpacing: "-1px",
+          display: "flex", alignItems: "baseline", gap: 6,
+        }}>
+          <span style={{ fontSize: 28, color: "var(--sys-fg-muted)", fontWeight: 300 }}>$</span>
+          <span style={{ fontVariantNumeric: "tabular-nums" }}>{ORG.totalMonthly}</span>
+          <span style={{ fontSize: 16, color: "var(--sys-fg-muted)", marginLeft: 10, fontFamily: "var(--font-legible)" }}>billed monthly</span>
+        </div>
+      </div>
+      <div>
+        <div style={{ fontSize: 11, color: "var(--sys-fg-muted)", textTransform: "uppercase", letterSpacing: 0.6, marginBottom: 6 }}>Renews</div>
+        <div style={{ fontFamily: "var(--font-sans)", fontWeight: 300, fontSize: 22 }}>{ORG.renewal}</div>
+        <div style={{ fontSize: 12, color: "var(--sys-fg-muted)", marginTop: 4 }}>16 days from today</div>
+      </div>
+      <div>
+        <div style={{ fontSize: 11, color: "var(--sys-fg-muted)", textTransform: "uppercase", letterSpacing: 0.6, marginBottom: 6 }}>Products</div>
+        <div style={{ fontFamily: "var(--font-sans)", fontWeight: 300, fontSize: 22 }}>4 active</div>
+        <div style={{ fontSize: 12, color: "var(--sys-fg-muted)", marginTop: 4 }}>236 total seats</div>
+      </div>
+      <BillingToggle value="Monthly" />
+    </div>
+  );
+
+  const HorizontalProductCard = ({ p }) => {
+    const open = openKebab === p.name;
+    return (
+      <div style={{
+        padding: "20px 4px",
+        borderBottom: "1px solid var(--sys-border-subtle)",
+        display: "grid",
+        gridTemplateColumns: "44px 1.6fr 1fr 1fr 1.4fr auto",
+        gap: 20, alignItems: "center",
+        position: "relative",
+      }}>
+        <ProductMark product={p.name} size={44} />
+        <div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 2 }}>
+            <div style={{ fontFamily: "var(--font-sans)", fontWeight: 400, fontSize: 17, letterSpacing: "-0.2px" }}>{p.name}</div>
+            <TierBadge tier={p.tier} />
+          </div>
+          <div style={{ fontSize: 12.5, color: "var(--sys-fg-muted)" }}>{p.blurb}</div>
+        </div>
+        <div>
+          <div style={{ fontSize: 10.5, color: "var(--sys-fg-muted)", textTransform: "uppercase", letterSpacing: 0.5, marginBottom: 2 }}>Seats</div>
+          <div style={{ fontFamily: "var(--font-sans)", fontWeight: 300, fontSize: 17 }}>
+            {p.seatsUsed}<span style={{ color: "var(--sys-fg-muted)", fontSize: 12 }}> / {p.seatsTotal}</span>
+          </div>
+        </div>
+        <div>
+          <div style={{ fontSize: 10.5, color: "var(--sys-fg-muted)", textTransform: "uppercase", letterSpacing: 0.5, marginBottom: 2 }}>Cost</div>
+          <div style={{ fontFamily: "var(--font-sans)", fontWeight: 300, fontSize: 17, fontVariantNumeric: "tabular-nums" }}>
+            ${p.cost}<span style={{ color: "var(--sys-fg-muted)", fontSize: 12 }}> /mo</span>
+          </div>
+        </div>
+        <UsageMeter used={p.meter.used} total={p.meter.total} label={p.meter.label} unit={p.meter.unit} />
+        <KebabMenu open={open} onToggle={() => setOpenKebab(open ? null : p.name)} />
+      </div>
+    );
+  };
+
+  const AddProductRow = () => (
+    <button style={{
+      width: "100%", padding: "20px 4px",
+      borderTop: "1px dashed var(--sys-border)",
+      borderBottom: "none", borderLeft: "none", borderRight: "none",
+      background: "transparent",
+      display: "flex", alignItems: "center", gap: 16,
+      cursor: "pointer", textAlign: "left",
+      fontFamily: "var(--font-legible)",
+    }}>
+      <div style={{
+        width: 44, height: 44, borderRadius: 6,
+        background: "var(--sys-surface-sunken)",
+        display: "grid", placeItems: "center", color: "var(--sys-fg-muted)",
+      }}><Icon name="plus" size={20} /></div>
+      <div style={{ flex: 1 }}>
+        <div style={{ fontFamily: "var(--font-sans)", fontWeight: 400, fontSize: 16, letterSpacing: "-0.2px" }}>Explore more products</div>
+        <div style={{ fontSize: 12.5, color: "var(--sys-fg-muted)", marginTop: 2 }}>Giving, Events, Worship Tools and more</div>
+      </div>
+      <Icon name="arrow-right" size={16} style={{ color: "var(--sys-fg-muted)" }} />
+    </button>
+  );
+
+  const InlineNudge = ({ icon, kicker, title, body, cta, tint }) => (
+    <div style={{
+      padding: "20px 24px",
+      background: tint || "var(--sys-surface-sunken)",
+      borderRadius: 12,
+      display: "grid", gridTemplateColumns: "auto 1fr auto auto", gap: 16, alignItems: "center",
+    }}>
+      <div style={{
+        width: 36, height: 36, borderRadius: 999,
+        background: "var(--sys-surface-highlight)",
+        display: "grid", placeItems: "center", color: "var(--sys-fg)",
+      }}>
+        <Icon name={icon} weight="fill" size={16} />
+      </div>
+      <div>
+        <div style={{ fontFamily: "var(--font-mono)", fontSize: 10, textTransform: "uppercase", letterSpacing: 1, color: "var(--sys-fg-muted)", marginBottom: 2 }}>{kicker}</div>
+        <div style={{ fontFamily: "var(--font-sans)", fontWeight: 400, fontSize: 15.5, letterSpacing: "-0.2px" }}>{title}</div>
+        <div style={{ fontSize: 12.5, color: "var(--sys-fg-muted)", marginTop: 2 }}>{body}</div>
+      </div>
+      <WireButton variant="primary" size="sm">{cta}</WireButton>
+      <button style={{ background: "transparent", border: "none", color: "var(--sys-fg-muted)", cursor: "pointer", padding: 4 }}>
+        <Icon name="x" size={14} />
+      </button>
+    </div>
+  );
+
+  // Right rail (slimmer / quieter)
+  const RailBlock = ({ title, action, children }) => (
+    <div style={{ borderTop: "1px solid var(--sys-border-subtle)", paddingTop: 18 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 12 }}>
+        <h3 style={{ fontFamily: "var(--font-sans)", fontWeight: 300, fontSize: 16, letterSpacing: "-0.2px", margin: 0 }}>{title}</h3>
+        {action}
+      </div>
+      {children}
+    </div>
+  );
+
+  const products = [...ORG.products];
+  const insertIdx = 2; // place inline nudge between row 2 and row 3
+
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "1fr 280px", gap: 48, alignItems: "start" }}>
+      <div style={{ display: "flex", flexDirection: "column" }}>
+        <HeroSummary />
+
+        <div style={{ marginTop: 28 }}>
+          <SectionLabel action={<span style={{ fontSize: 12, color: "var(--sys-fg-muted)", fontFamily: "var(--font-mono)" }}>4 ACTIVE</span>}>
+            Subscribed products
+          </SectionLabel>
+          <div>
+            {products.slice(0, insertIdx).map(p => <HorizontalProductCard key={p.name} p={p} />)}
+            {showUpsells && (
+              <div style={{ padding: "16px 0" }}>
+                <InlineNudge
+                  icon="sparkle"
+                  kicker="Bundle savings"
+                  title="Save $876 / year by switching to annual billing"
+                  body="All 4 of your products qualify. Cancel anytime, prorated refund."
+                  cta="Switch to yearly"
+                  tint="hsl(var(--sage-100))"
+                />
+              </div>
+            )}
+            {products.slice(insertIdx).map(p => <HorizontalProductCard key={p.name} p={p} />)}
+            <AddProductRow />
+          </div>
+        </div>
+
+        {/* POWERPACKS — editorial: full-width section with horizontal split */}
+        <div style={{ marginTop: 40, paddingTop: 32, borderTop: "1px solid var(--sys-border-subtle)" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 20 }}>
+            <div>
+              <h3 style={{ fontFamily: "var(--font-sans)", fontWeight: 300, fontSize: 26, letterSpacing: "-0.4px", margin: 0 }}>Powerpacks</h3>
+              <p style={{ fontSize: 13, color: "var(--sys-fg-muted)", marginTop: 4, maxWidth: 480 }}>
+                Stackable add-ons that extend a product's capabilities beyond your plan tier.
+              </p>
+            </div>
+            <span style={{ fontSize: 12, color: "var(--sys-fg-muted)", fontFamily: "var(--font-mono)" }}>
+              {POWERPACKS.active.length} ACTIVE · ${totalActivePowerpacks(POWERPACKS.active)}/MO
+            </span>
+          </div>
+
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 32 }}>
+            <div>
+              <div style={{ fontFamily: "var(--font-mono)", fontSize: 10.5, textTransform: "uppercase", letterSpacing: 0.8, color: "var(--sys-fg-muted)", marginBottom: 12, paddingBottom: 8, borderBottom: "1px solid var(--sys-border-subtle)" }}>Active by product</div>
+              {Object.entries(groupActivePowerpacks(POWERPACKS.active)).map(([product, packs]) => (
+                <PowerpackProductGroup key={product} product={product} packs={packs} />
+              ))}
+            </div>
+            <div>
+              <div style={{ fontFamily: "var(--font-mono)", fontSize: 10.5, textTransform: "uppercase", letterSpacing: 0.8, color: "var(--sys-fg-muted)", marginBottom: 12, paddingBottom: 8, borderBottom: "1px solid var(--sys-border-subtle)" }}>Available to add</div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                {POWERPACKS.available.slice(0, 4).map(pp => <AvailablePowerpack key={pp.id} pp={pp} />)}
+              </div>
+              <button style={{
+                marginTop: 12, width: "100%", padding: "10px",
+                border: "1px dashed var(--sys-border)", background: "transparent",
+                borderRadius: 8, color: "var(--sys-fg-muted)",
+                fontFamily: "var(--font-legible)", fontSize: 12.5,
+                cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
+              }}><Icon name="grid-four" size={13} /> Browse all powerpacks</button>
+            </div>
+          </div>
+        </div>
+
+        {showUpsells && (
+          <div style={{ marginTop: 24 }}>
+            <InlineNudge
+              icon="gift"
+              kicker="Try for free"
+              title="Giving by gloo — 30 days, no card"
+              body="Online tithing & giving with built-in tax statements. Connects to People."
+              cta="Start trial"
+              tint="hsl(var(--pure-blue-100))"
+            />
+          </div>
+        )}
+      </div>
+
+      {/* RIGHT RAIL — quieter, dividers instead of cards */}
+      <div style={{ display: "flex", flexDirection: "column", gap: 24, paddingTop: 32 }}>
+        <RailBlock title="Announcements">
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <Announcement severity="danger" title="Payment failed" body="Card •••• 4242 declined for April invoice." action="Retry" />
+            <Announcement severity="warning" title="Approaching seat limit" body="People is at 118 of 120 seats." action="Add seats" />
+            <Announcement severity="info" title="Renewal in 16 days" body="Switch to yearly and save 15%." action="Switch" />
+          </div>
+        </RailBlock>
+
+        <RailBlock title="Billing">
+          <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 0", marginBottom: 10 }}>
+            <div style={{
+              width: 32, height: 22, borderRadius: 4,
+              background: "linear-gradient(135deg, hsl(var(--ink-800)), hsl(var(--ink-600)))",
+              display: "grid", placeItems: "center", color: "white",
+              fontSize: 8, fontWeight: 700, fontFamily: "var(--font-sans)",
+            }}>VISA</div>
+            <div>
+              <div style={{ fontSize: 13, fontWeight: 500 }}>•••• {ORG.paymentMethod.last4}</div>
+              <div style={{ fontSize: 11, color: "var(--sys-fg-muted)" }}>Exp {ORG.paymentMethod.exp}</div>
+            </div>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <WireButton variant="ghost" size="xs" full icon="credit-card" style={{ justifyContent: "flex-start", border: "1px solid var(--sys-border-subtle)" }}>Update payment method</WireButton>
+            <WireButton variant="ghost" size="xs" full icon="map-pin" style={{ justifyContent: "flex-start", border: "1px solid var(--sys-border-subtle)" }}>Update billing info</WireButton>
+          </div>
+        </RailBlock>
+
+        <RailBlock title="Invoices" action={<a style={{ fontSize: 12, color: "var(--sys-fg-muted)" }}>View all</a>}>
+          <div>
+            {ORG.invoices.slice(0, 4).map((inv) => (
+              <div key={inv.id} style={{
+                display: "grid", gridTemplateColumns: "1fr auto auto", alignItems: "center", gap: 8,
+                padding: "8px 0",
+                fontSize: 12.5,
+              }}>
+                <div style={{ color: "var(--sys-fg)" }}>{inv.date}</div>
+                <div style={{ fontVariantNumeric: "tabular-nums", color: "var(--sys-fg-muted)" }}>${inv.amount.toFixed(2)}</div>
+                <Icon name="download-simple" size={13} style={{ color: "var(--sys-fg-muted)", cursor: "pointer" }} />
+              </div>
+            ))}
+          </div>
+        </RailBlock>
+      </div>
+    </div>
+  );
+};
+
+window.V2 = V2;
+
+</script>
+<script type="text/babel">
+/* global React, ORG, POWERPACKS, ProductMark, TierBadge, UsageMeter, WireButton, WireCard, KebabMenu, SectionLabel, BillingToggle, Announcement, Icon, PowerpackRow, AvailablePowerpack, groupActivePowerpacks, totalActivePowerpacks */
+
+const { useState: useState3 } = React;
+
+// ============================================================
+// VARIATION 3 — DENSE / DASHBOARD
+// Compact KPI summary row, tight 2-col product cards with inline meters,
+// upsell as a tile inside the product grid + slim banner.
+// ============================================================
+const V3 = ({ showUpsells = true }) => {
+  const [openKebab, setOpenKebab] = useState3(null);
+
+  const KPIBar = () => {
+    const items = [
+      { label: "This period", value: `$${ORG.totalMonthly}`, sub: "billed monthly", emphasis: true },
+      { label: "Renewal", value: ORG.renewal, sub: "in 16 days" },
+      { label: "Products", value: "4", sub: "of 7 available" },
+      { label: "Seats", value: "236", sub: "across org" },
+      { label: "Last invoice", value: "$487.00", sub: "Apr 14 · paid" },
+    ];
+    return (
+      <div style={{
+        border: "1px solid var(--sys-border-subtle)",
+        borderRadius: 12,
+        background: "var(--sys-surface-highlight)",
+        padding: 4,
+        display: "grid", gridTemplateColumns: "1.4fr 1fr 1fr 1fr 1fr auto",
+        alignItems: "stretch",
+      }}>
+        {items.map((item, i) => (
+          <div key={item.label} style={{
+            padding: "16px 18px",
+            borderRight: i < items.length - 1 ? "1px solid var(--sys-border-subtle)" : "none",
+            display: "flex", flexDirection: "column", justifyContent: "center",
+          }}>
+            <div style={{ fontSize: 10.5, color: "var(--sys-fg-muted)", textTransform: "uppercase", letterSpacing: 0.6, marginBottom: 6 }}>{item.label}</div>
+            <div style={{
+              fontFamily: "var(--font-sans)", fontWeight: 300,
+              fontSize: item.emphasis ? 26 : 18, letterSpacing: "-0.3px",
+              fontVariantNumeric: "tabular-nums",
+            }}>{item.value}</div>
+            <div style={{ fontSize: 11, color: "var(--sys-fg-muted)", marginTop: 2 }}>{item.sub}</div>
+          </div>
+        ))}
+        <div style={{ padding: "16px 18px", display: "flex", alignItems: "center" }}>
+          <BillingToggle value="Monthly" />
+        </div>
+      </div>
+    );
+  };
+
+  const CompactCard = ({ p }) => {
+    const open = openKebab === p.name;
+    return (
+      <div style={{
+        border: "1px solid var(--sys-border-subtle)",
+        borderRadius: 10,
+        background: "var(--sys-surface-highlight)",
+        padding: 16,
+        position: "relative",
+      }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8, marginBottom: 12 }}>
+          <div style={{ display: "flex", gap: 10, alignItems: "center", minWidth: 0 }}>
+            <ProductMark product={p.name} size={28} />
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontFamily: "var(--font-sans)", fontWeight: 400, fontSize: 14, letterSpacing: "-0.1px" }}>{p.name}</div>
+              <TierBadge tier={p.tier} />
+            </div>
+          </div>
+          <KebabMenu open={open} onToggle={() => setOpenKebab(open ? null : p.name)} />
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", marginBottom: 12, fontSize: 12 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", padding: "6px 0", borderBottom: "1px dotted var(--sys-border)" }}>
+            <span style={{ color: "var(--sys-fg-muted)" }}>Seats</span>
+            <span style={{ fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums" }}>{p.seatsUsed}/{p.seatsTotal}</span>
+          </div>
+          <div style={{ display: "flex", justifyContent: "space-between", padding: "6px 0", borderBottom: "1px dotted var(--sys-border)" }}>
+            <span style={{ color: "var(--sys-fg-muted)" }}>Cost</span>
+            <span style={{ fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums" }}>${p.cost}/mo</span>
+          </div>
+        </div>
+
+        <UsageMeter used={p.meter.used} total={p.meter.total} label={p.meter.label} unit={p.meter.unit} />
+      </div>
+    );
+  };
+
+  const AddTile = () => (
+    <button style={{
+      borderRadius: 10,
+      border: "1.5px dashed var(--sys-border)",
+      background: "transparent",
+      padding: 16, minHeight: 168,
+      display: "flex", flexDirection: "column",
+      alignItems: "center", justifyContent: "center", gap: 6,
+      cursor: "pointer", color: "var(--sys-fg-muted)",
+    }}>
+      <Icon name="plus-circle" size={24} weight="regular" />
+      <div style={{ fontFamily: "var(--font-sans)", fontWeight: 400, fontSize: 13, color: "var(--sys-fg)" }}>Add product</div>
+      <div style={{ fontSize: 11, textAlign: "center" }}>Explore more</div>
+    </button>
+  );
+
+  const UpsellTile = ({ kicker, title, body, cta, tint, icon }) => (
+    <div style={{
+      borderRadius: 10,
+      background: tint,
+      padding: 16, minHeight: 168,
+      display: "flex", flexDirection: "column",
+    }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
+        <div style={{
+          width: 24, height: 24, borderRadius: 6,
+          background: "var(--sys-surface-highlight)",
+          display: "grid", placeItems: "center",
+        }}>
+          <Icon name={icon} weight="fill" size={12} />
+        </div>
+        <div style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, textTransform: "uppercase", letterSpacing: 0.8, color: "var(--sys-fg-muted)" }}>{kicker}</div>
+      </div>
+      <div style={{ fontFamily: "var(--font-sans)", fontWeight: 400, fontSize: 14, letterSpacing: "-0.2px", marginBottom: 6 }}>{title}</div>
+      <div style={{ fontSize: 11.5, color: "var(--sys-fg-muted)", lineHeight: 1.4, marginBottom: "auto" }}>{body}</div>
+      <WireButton variant="primary" size="xs" style={{ marginTop: 10, alignSelf: "flex-start" }}>{cta}</WireButton>
+    </div>
+  );
+
+  const SlimBanner = () => (
+    <div style={{
+      borderRadius: 10,
+      border: "1px solid var(--sys-border-subtle)",
+      background: "var(--sys-surface-highlight)",
+      padding: "12px 16px",
+      display: "flex", alignItems: "center", gap: 12,
+      fontSize: 13,
+    }}>
+      <Icon name="trend-down" size={16} style={{ color: "hsl(var(--green-500))" }} />
+      <div style={{ flex: 1 }}>
+        <strong style={{ fontWeight: 600 }}>Annual billing saves $876/yr</strong>
+        <span style={{ color: "var(--sys-fg-muted)", marginLeft: 6 }}>across your 4 active products</span>
+      </div>
+      <WireButton variant="secondary" size="xs">Switch to yearly</WireButton>
+      <button style={{ background: "transparent", border: "none", color: "var(--sys-fg-muted)", cursor: "pointer", padding: 4 }}>
+        <Icon name="x" size={12} />
+      </button>
+    </div>
+  );
+
+  // RIGHT RAIL — denser stacked cards
+  const RailCard = ({ title, action, children, padded = true }) => (
+    <div style={{
+      border: "1px solid var(--sys-border-subtle)",
+      borderRadius: 10,
+      background: "var(--sys-surface-highlight)",
+      padding: padded ? 16 : 0,
+    }}>
+      <div style={{
+        display: "flex", justifyContent: "space-between", alignItems: "center",
+        padding: padded ? "0 0 12px" : "12px 16px",
+        borderBottom: padded ? "none" : "1px solid var(--sys-border-subtle)",
+        marginBottom: padded ? 4 : 0,
+      }}>
+        <div style={{ fontFamily: "var(--font-sans)", fontWeight: 400, fontSize: 13, letterSpacing: "-0.1px" }}>{title}</div>
+        {action}
+      </div>
+      <div style={{ padding: padded ? 0 : 16 }}>{children}</div>
+    </div>
+  );
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+      <KPIBar />
+
+      {showUpsells && <SlimBanner />}
+
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 280px", gap: 20, alignItems: "start" }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+          <div>
+            <SectionLabel action={<span style={{ fontSize: 11.5, color: "var(--sys-fg-muted)", fontFamily: "var(--font-mono)" }}>4 ACTIVE</span>}>
+              Subscribed products
+            </SectionLabel>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12 }}>
+              {ORG.products.map(p => <CompactCard key={p.name} p={p} />)}
+              {showUpsells ? (
+                <UpsellTile
+                  icon="gift"
+                  kicker="Free trial"
+                  title="Try Giving by gloo"
+                  body="Online tithing with tax statements, free for 30 days."
+                  cta="Start trial"
+                  tint="hsl(var(--pure-blue-100))"
+                />
+              ) : <AddTile />}
+              {showUpsells && <AddTile />}
+            </div>
+          </div>
+
+          {/* POWERPACKS — dense: tabular, two split panes */}
+          <div>
+            <SectionLabel action={
+              <span style={{ fontSize: 11.5, color: "var(--sys-fg-muted)", fontFamily: "var(--font-mono)" }}>
+                {POWERPACKS.active.length} ACTIVE · ${totalActivePowerpacks(POWERPACKS.active)}/MO
+              </span>
+            }>Powerpacks</SectionLabel>
+            <div style={{
+              border: "1px solid var(--sys-border-subtle)",
+              borderRadius: 10,
+              background: "var(--sys-surface-highlight)",
+              overflow: "hidden",
+              display: "grid",
+              gridTemplateColumns: "1.2fr 1fr",
+            }}>
+              {/* Active */}
+              <div style={{ padding: 16, borderRight: "1px solid var(--sys-border-subtle)" }}>
+                <div style={{ fontFamily: "var(--font-mono)", fontSize: 10.5, textTransform: "uppercase", letterSpacing: 0.8, color: "var(--sys-fg-muted)", marginBottom: 10 }}>Active</div>
+                {Object.entries(groupActivePowerpacks(POWERPACKS.active)).map(([product, packs], gi) => (
+                  <div key={product} style={{ marginTop: gi === 0 ? 0 : 12 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "0 0 6px" }}>
+                      <ProductMark product={product} size={18} />
+                      <div style={{ fontFamily: "var(--font-sans)", fontWeight: 400, fontSize: 12.5 }}>{product}</div>
+                    </div>
+                    {packs.map(pp => <PowerpackRow key={pp.id} pp={pp} compact />)}
+                  </div>
+                ))}
+              </div>
+              {/* Available */}
+              <div style={{ padding: 16, background: "var(--sys-surface-sunken)" }}>
+                <div style={{ fontFamily: "var(--font-mono)", fontSize: 10.5, textTransform: "uppercase", letterSpacing: 0.8, color: "var(--sys-fg-muted)", marginBottom: 10 }}>Available</div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {POWERPACKS.available.slice(0, 4).map(pp => <AvailablePowerpack key={pp.id} pp={pp} />)}
+                </div>
+                <button style={{
+                  marginTop: 10, width: "100%", padding: "8px",
+                  border: "1px dashed var(--sys-border)", background: "transparent",
+                  borderRadius: 6, color: "var(--sys-fg-muted)",
+                  fontSize: 12, cursor: "pointer",
+                  display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
+                  fontFamily: "var(--font-legible)",
+                }}><Icon name="grid-four" size={12} /> Browse all</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* RAIL */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <RailCard title="Announcements">
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <Announcement severity="danger" title="Payment failed" body="Card •••• 4242 declined." action="Retry" />
+              <Announcement severity="warning" title="Seat limit close" body="People at 118/120 seats." action="Add seats" />
+              <Announcement severity="info" title="Renews in 16 days" body="Switch to yearly, save 15%." action="Switch" />
+            </div>
+          </RailCard>
+
+          <RailCard title="Billing">
+            <div style={{
+              display: "flex", alignItems: "center", gap: 10,
+              padding: "10px", background: "var(--sys-surface-sunken)",
+              borderRadius: 6, marginBottom: 10,
+            }}>
+              <div style={{
+                width: 28, height: 20, borderRadius: 3,
+                background: "linear-gradient(135deg, hsl(var(--ink-800)), hsl(var(--ink-600)))",
+                color: "white", fontSize: 7, fontWeight: 700,
+                display: "grid", placeItems: "center",
+              }}>VISA</div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 12, fontWeight: 500 }}>•••• {ORG.paymentMethod.last4}</div>
+                <div style={{ fontSize: 10.5, color: "var(--sys-fg-muted)" }}>Exp {ORG.paymentMethod.exp}</div>
+              </div>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <WireButton variant="secondary" size="xs" full icon="credit-card">Update payment</WireButton>
+              <WireButton variant="ghost" size="xs" full icon="map-pin">Update billing info</WireButton>
+            </div>
+          </RailCard>
+
+          <RailCard title="Invoices" action={<a style={{ fontSize: 11.5, color: "var(--sys-fg-muted)" }}>View all</a>}>
+            {ORG.invoices.slice(0, 4).map((inv, i) => (
+              <div key={inv.id} style={{
+                display: "grid", gridTemplateColumns: "1fr auto auto",
+                alignItems: "center", gap: 8,
+                padding: "7px 0",
+                borderTop: i === 0 ? "none" : "1px solid var(--sys-border-subtle)",
+                fontSize: 12,
+              }}>
+                <div>
+                  <div>{inv.date}</div>
+                  <div style={{ fontSize: 10, color: "var(--sys-fg-muted)", fontFamily: "var(--font-mono)" }}>{inv.id}</div>
+                </div>
+                <div style={{ fontVariantNumeric: "tabular-nums" }}>${inv.amount.toFixed(2)}</div>
+                <Icon name="download-simple" size={12} style={{ color: "var(--sys-fg-muted)", cursor: "pointer" }} />
+              </div>
+            ))}
+          </RailCard>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+window.V3 = V3;
+
+</script>
+
+<script type="text/babel" data-presets="env,react">
+const { useState, useEffect } = React;
+
+const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
+  "showUpsells": true
+}/*EDITMODE-END*/;
+
+const PageHeader = () => (
+  <div style={{
+    marginBottom: 28,
+    display: "flex", justifyContent: "space-between", alignItems: "flex-end",
+  }}>
+    <div>
+      <div style={{
+        fontFamily: "var(--font-mono)", fontSize: 11, textTransform: "uppercase",
+        letterSpacing: 1, color: "var(--sys-fg-muted)", marginBottom: 10,
+      }}>Settings · Billing</div>
+      <h1 style={{
+        fontFamily: "var(--font-sans)", fontWeight: 300,
+        fontSize: 44, lineHeight: 1.1, letterSpacing: "-0.5px", margin: 0,
+      }}>Subscriptions overview</h1>
+      <p style={{
+        marginTop: 8, fontSize: 14, color: "var(--sys-fg-muted)",
+        maxWidth: 560,
+      }}>Manage all subscriptions and billing for {window.ORG.name}.</p>
+    </div>
+    <div style={{ display: "flex", gap: 8 }}>
+      <WireButton variant="secondary" size="sm" icon="download-simple">Export</WireButton>
+      <WireButton variant="primary" size="sm" icon="plus">Add product</WireButton>
+    </div>
+  </div>
+);
+
+const Variation = ({ V, showUpsells }) => (
+  <div className="wf-page">
+    <PageHeader />
+    <V showUpsells={showUpsells} />
+  </div>
+);
+
+const App = () => {
+  const [tweaks, setTweak] = useTweaks(TWEAK_DEFAULTS);
+
+  return (
+    <>
+      <DesignCanvas
+        title="Subscriptions overview — wireframes"
+        subtitle="Mid-fi structural wireframes · Cypress tokens · 3 layout directions"
+      >
+        <DCSection id="variations" title="Layout directions">
+          <DCArtboard id="v1" label="V1 — Classic bento" width={1280} height={2400}>
+            <Variation V={V1} showUpsells={tweaks.showUpsells} />
+          </DCArtboard>
+          <DCArtboard id="v2" label="V2 — Editorial / spacious" width={1280} height={2400}>
+            <Variation V={V2} showUpsells={tweaks.showUpsells} />
+          </DCArtboard>
+          <DCArtboard id="v3" label="V3 — Dense / dashboard" width={1280} height={1800}>
+            <Variation V={V3} showUpsells={tweaks.showUpsells} />
+          </DCArtboard>
+        </DCSection>
+      </DesignCanvas>
+
+      <TweaksPanel title="Tweaks">
+        <TweakSection title="Upsells">
+          <TweakToggle
+            label="Show upsells"
+            description="Bundle/annual savings nudges and free-trial promos"
+            value={tweaks.showUpsells}
+            onChange={(v) => setTweak("showUpsells", v)}
+          />
+        </TweakSection>
+      </TweaksPanel>
+    </>
+  );
+};
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+
+</body>
+</html>
