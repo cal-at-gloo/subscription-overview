@@ -2,7 +2,7 @@
 
 Mid-fidelity wireframes for the **Cedar Ridge Church** subscriptions & billing management page. Three layout directions are presented side-by-side on an interactive design canvas.
 
-**Live preview:** https://cal-at-gloo.github.io/subscription-overview/Subscriptions%20Overview.html
+**Live preview:** https://hello-cal.github.io/subscription-overview/Subscriptions%20Overview.html
 
 ---
 
